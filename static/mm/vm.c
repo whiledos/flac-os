@@ -109,6 +109,39 @@ void VmDestroySpace(uint64_t *pml4, uint64_t pml4_phys)
     MmFreePages(pml4_phys, 1);
 }
 
+/* level 4 = PML4 (user half only), 3 = PDPT, 2 = PD, 1 = PT (leaf pages are copied unless VM_SHARED). */
+static bool CloneTable(uint64_t *s, uint64_t *d, int level)
+{
+    for (int i = 0; i < (level == 4 ? 256 : 512); i++) {
+        uint64_t e = s[i];
+        if (!(e & 1)) continue;
+        if (level == 1) {
+            if (e & VM_SHARED) { d[i] = e; continue; }
+            uint64_t np = MmAllocPages(1);
+            if (!np) return false;
+            memcpy(MmPhysToVirt(np), MmPhysToVirt(e & ADDR_MASK), PAGE_SIZE);
+            d[i] = (e & ~ADDR_MASK) | np;
+        } else {
+            uint64_t nt = NewTable();
+            if (!nt) return false;
+            d[i] = (e & ~ADDR_MASK) | nt;
+            if (!CloneTable(Tbl(e & ADDR_MASK), Tbl(nt), level - 1)) return false;
+        }
+    }
+    return true;
+}
+
+uint64_t VmCloneSpace(uint64_t *src, uint64_t **virt_out)
+{
+    uint64_t phys = VmCreateSpace(virt_out);
+    if (!phys) return 0;
+    if (!CloneTable(src, *virt_out, 4)) {
+        VmDestroySpace(*virt_out, phys);
+        return 0;
+    }
+    return phys;
+}
+
 void VmUnmap(uint64_t *pml4, uint64_t va, size_t pages)
 {
     for (size_t i = 0; i < pages; i++, va += PAGE_SIZE) {

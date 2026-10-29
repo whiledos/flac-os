@@ -32,8 +32,16 @@ typedef struct FD {
     char     path[VFS_PATH_MAX];
 } FD;
 
+typedef struct USER_REGS {           /* register file of a ring-3 thread; order is used by KiEnterUserRegs (syscall.S) */
+    uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15, rip, rsp, rflags;
+} USER_REGS;
+
 typedef struct PROCESS {
     int       pid;
+    int       ppid;                  /* creator (0 = the kernel shell); wait4 looks for children by this */
+    KEVENT    child_event;           /* signalled when a child exits */
+    bool      forked;                /* the thread starts from fork_regs instead of the ELF entry */
+    USER_REGS fork_regs;
     char      name[24];
     bool      alive;
     int       exit_code;
@@ -84,6 +92,7 @@ void     VmDestroySpace(uint64_t *pml4, uint64_t pml4_phys);
 bool     VmCopyToUser(PROCESS *p, uint64_t va, const void *src, size_t n);
 bool     VmCopyFromUser(PROCESS *p, void *dst, uint64_t va, size_t n);
 bool     VmUserStrcpy(PROCESS *p, char *dst, uint64_t va, size_t cap);
+uint64_t VmCloneSpace(uint64_t *src, uint64_t **virt_out);      /* full copy of the user half (no copy-on-write yet) */
 void     VmUnmap(uint64_t *pml4, uint64_t va, size_t pages);         /* frees mapped anonymous pages, skips holes */
 bool     VmHandlePageFault(uint64_t addr, uint64_t error, bool from_user);
 
@@ -107,6 +116,10 @@ void     ProcReap(PROCESS *p);
 int64_t  LinuxSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
 bool     LinuxPrepareStack(PROCESS *p);                      /* fd table, cwd, and argc/argv/envp/auxv on the user stack */
 void     LinuxFree(PROCESS *p);                              /* releases p->lx */
+void     LinuxOnExit(PROCESS *p);                            /* closes descriptors (pipe ends) when the process exits */
+bool     LinuxCloneState(PROCESS *child, PROCESS *parent);   /* fork: copy fds and cwd, add pipe references */
+int      ProcFork(PROCESS *parent, const USER_REGS *regs, STATUS *err);   /* child starts at 'regs' with rax = 0 */
+void     KiEnterUserRegs(const USER_REGS *regs);
 void     LinuxContextSwitch(THREAD *prev, THREAD *next);     /* FPU/SSE state and FS base */
 
 /* ---- IPC ---- */

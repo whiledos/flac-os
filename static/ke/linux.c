@@ -17,9 +17,9 @@
 /* ---- errno ---------------------------------------------------------------------------------- */
 
 enum {
-    L_ENOENT = 2, L_EIO = 5, L_EBADF = 9, L_ENOMEM = 12, L_EFAULT = 14, L_EEXIST = 17, L_ENODEV = 19,
-    L_ENOTDIR = 20, L_EISDIR = 21, L_EINVAL = 22, L_EMFILE = 24, L_ENOTTY = 25, L_ENOSPC = 28, L_ESPIPE = 29,
-    L_ERANGE = 34, L_ENOSYS = 38, L_ENOTEMPTY = 39,
+    L_ENOENT = 2, L_EIO = 5, L_E2BIG = 7, L_ENOEXEC = 8, L_ESRCH = 3, L_EBADF = 9, L_ECHILD = 10, L_ENOMEM = 12, L_EFAULT = 14,
+    L_EEXIST = 17, L_ENODEV = 19, L_ENOTDIR = 20, L_EISDIR = 21, L_EINVAL = 22, L_EMFILE = 24, L_ENOTTY = 25,
+    L_ENOSPC = 28, L_ESPIPE = 29, L_EPIPE = 32, L_ERANGE = 34, L_ENOSYS = 38, L_ENOTEMPTY = 39,
 };
 #define LERR(e) (-(int64_t)(e))
 
@@ -87,15 +87,67 @@ void LinuxContextSwitch(THREAD *prev, THREAD *next)
 
 /* ---- per-process state ---------------------------------------------------------------------- */
 
-enum { LF_FREE = 0, LF_STDIN, LF_STDOUT, LF_FILE, LF_DIR, LF_NULL, LF_ZERO, LF_RANDOM };
+enum { LF_FREE = 0, LF_STDIN, LF_STDOUT, LF_FILE, LF_DIR, LF_NULL, LF_ZERO, LF_RANDOM, LF_PIPE_R, LF_PIPE_W };
 #define LINUX_MAX_FDS 64
 
 typedef struct LFD {
     uint8_t  kind;
+    bool     cloexec;                               /* closed by execve */
     uint32_t flags;                                 /* open(2) flags */
     uint64_t off;                                   /* file offset, or entries already returned for a directory */
+    struct PIPE *pipe;                              /* LF_PIPE_R / LF_PIPE_W */
     char     path[VFS_PATH_MAX];
 } LFD;
+
+/* A pipe is a ring buffer with reference counts per end; readers and writers sleep on one manual-reset event. */
+#define PIPE_SIZE (16u << 10)
+
+typedef struct PIPE {
+    uint8_t *buf;
+    size_t   head, count;
+    int      readers, writers;
+    KEVENT   changed;
+} PIPE;
+
+static void PipeWake(PIPE *pp) { KeSetEvent(&pp->changed); }
+
+static void PipeWait(PIPE *pp)
+{
+    KeClearEvent(&pp->changed);
+    KeWaitEvent(&pp->changed, 0);
+}
+
+static PIPE *PipeCreate(void)
+{
+    PIPE *pp = ExAllocateZeroPool(sizeof(PIPE));
+    if (!pp) return 0;
+    pp->buf = ExAllocatePool(PIPE_SIZE);
+    if (!pp->buf) { ExFreePool(pp); return 0; }
+    pp->readers = pp->writers = 1;
+    return pp;
+}
+
+static void PipeUnref(PIPE *pp, bool writer)
+{
+    if (writer) pp->writers--; else pp->readers--;
+    if (pp->readers <= 0 && pp->writers <= 0) { ExFreePool(pp->buf); ExFreePool(pp); return; }
+    PipeWake(pp);                                   /* EOF for readers, EPIPE for writers */
+}
+
+/* Duplicates a descriptor slot (dup, fork): pipe ends gain a reference. */
+static void FdCopy(LFD *dst, const LFD *src)
+{
+    *dst = *src;
+    if (src->kind == LF_PIPE_R) src->pipe->readers++;
+    else if (src->kind == LF_PIPE_W) src->pipe->writers++;
+}
+
+static void FdClose(LFD *f)
+{
+    if (f->kind == LF_PIPE_R) PipeUnref(f->pipe, false);
+    else if (f->kind == LF_PIPE_W) PipeUnref(f->pipe, true);
+    f->kind = LF_FREE;
+}
 
 typedef struct LSTATE {
     LFD      fd[LINUX_MAX_FDS];
@@ -111,6 +163,30 @@ void LinuxFree(PROCESS *p)
 {
     if (p->lx) ExFreePool(p->lx);
     p->lx = 0;
+}
+
+/* Closes every descriptor so pipe peers see EOF / EPIPE as soon as the process is gone, not when it is reaped. */
+void LinuxOnExit(PROCESS *p)
+{
+    if (!p->lx) return;
+    for (int i = 0; i < LINUX_MAX_FDS; i++) if (LX(p)->fd[i].kind != LF_FREE) FdClose(&LX(p)->fd[i]);
+}
+
+bool LinuxCloneState(PROCESS *child, PROCESS *parent)
+{
+    if (!parent->lx) return true;
+    LSTATE *s = ExAllocatePool(sizeof(LSTATE));
+    if (!s) return false;
+    memcpy(s, parent->lx, sizeof(LSTATE));
+    __asm__ volatile("fxsave (%0)" : : "r"(FpuArea(parent)) : "memory");     /* the parent is running: its live state */
+    memcpy(FpuArea(child), FpuArea(parent), 512);
+    for (int i = 0; i < LINUX_MAX_FDS; i++) {
+        LFD *f = &s->fd[i];
+        if (f->kind == LF_PIPE_R) f->pipe->readers++;
+        else if (f->kind == LF_PIPE_W) f->pipe->writers++;
+    }
+    child->lx = s;
+    return true;
 }
 
 static LFD *GetFd(PROCESS *p, int64_t fd)
@@ -131,30 +207,20 @@ static int AllocFd(PROCESS *p, int min)
 enum { AT_NULL = 0, AT_PHDR = 3, AT_PHENT = 4, AT_PHNUM = 5, AT_PAGESZ = 6, AT_ENTRY = 9, AT_UID = 11, AT_EUID = 12,
        AT_GID = 13, AT_EGID = 14, AT_SECURE = 23, AT_RANDOM = 25, AT_EXECFN = 31 };
 
-#define STK_STAGE 2048
+#define STK_STAGE 8192
+#define MAX_ARGS  64
+#define MAX_ENV   32
 
-bool LinuxPrepareStack(PROCESS *p)
+/* Lays out strings, auxv, envp[], argv[] and argc at the top of the user stack and sets p->user_sp. */
+static bool BuildStack(PROCESS *p, int argc, char **argv, int envc, char **envp)
 {
-    static const char *const env[] = {
-        "PATH=/bin:/usr/bin", "HOME=/home/admin", "USER=admin", "LOGNAME=admin", "TERM=xterm", "PWD=/",
-    };
-    enum { MAX_ARGS = 24, MAX_ENV = 6 };
-
-    LSTATE *s = ExAllocateZeroPool(sizeof(LSTATE));
-    if (!s) return false;
-    p->lx = s;
-    s->fd[0].kind = LF_STDIN;
-    s->fd[1].kind = s->fd[2].kind = LF_STDOUT;
-    strlcpy(s->cwd, ShCwd(), sizeof(s->cwd));
+    if (argc < 1 || argc > MAX_ARGS || envc < 0 || envc > MAX_ENV) return false;
 
     uint8_t buf[STK_STAGE];
     size_t off = STK_STAGE;                         /* buf[off..] is the part of the stack already filled */
     memset(buf, 0, sizeof(buf));
     uint64_t base = USER_STACK_TOP - STK_STAGE;     /* user address of buf[0] */
-
-    /* strings: random bytes, executable name, argv, envp */
-    uint64_t rnd_va, exe_va, argv_va[MAX_ARGS + 1], env_va[MAX_ENV];
-    int argc = 0;
+    uint64_t rnd_va, exe_va, argv_va[MAX_ARGS], env_va[MAX_ENV];
 
 #define PUSH(src, n, va_out) do { \
         size_t _n = (n); \
@@ -164,24 +230,8 @@ bool LinuxPrepareStack(PROCESS *p)
     uint64_t r[2] = { HalRandom64(), HalRandom64() };
     PUSH(r, 16, rnd_va);
     PUSH(p->exe, strlen(p->exe) + 1, exe_va);
-
-    /* argv[0] = executable path; the rest is p->args split on spaces (the shell passes one string) */
-    char a[128];
-    strlcpy(a, p->args, sizeof(a));
-    char *words[MAX_ARGS];
-    int nw = 0;
-    for (char *c = a; *c && nw < MAX_ARGS - 1; ) {
-        while (*c == ' ') c++;
-        if (!*c) break;
-        words[nw++] = c;
-        while (*c && *c != ' ') c++;
-        if (*c) *c++ = 0;
-    }
-    for (int i = nw - 1; i >= 0; i--) PUSH(words[i], strlen(words[i]) + 1, argv_va[i + 1]);
-    PUSH(p->exe, strlen(p->exe) + 1, argv_va[0]);
-    argc = nw + 1;
-    for (int i = MAX_ENV - 1; i >= 0; i--) PUSH(env[i], strlen(env[i]) + 1, env_va[i]);
-
+    for (int i = envc - 1; i >= 0; i--) PUSH(envp[i], strlen(envp[i]) + 1, env_va[i]);
+    for (int i = argc - 1; i >= 0; i--) PUSH(argv[i], strlen(argv[i]) + 1, argv_va[i]);
     /* auxv, envp[], argv[], argc - 16-byte aligned at argc */
     uint64_t aux[][2] = {
         { AT_PHDR, p->phdr_va }, { AT_PHENT, p->phent }, { AT_PHNUM, p->phnum }, { AT_PAGESZ, PAGE_SIZE },
@@ -189,7 +239,7 @@ bool LinuxPrepareStack(PROCESS *p)
         { AT_RANDOM, rnd_va }, { AT_EXECFN, exe_va }, { AT_NULL, 0 },
     };
     size_t naux = ARRAY_SIZE(aux);
-    size_t words64 = 1 + (size_t)argc + 1 + MAX_ENV + 1 + naux * 2;
+    size_t words64 = 1 + (size_t)argc + 1 + (size_t)envc + 1 + naux * 2;
     off &= ~(size_t)15;
     if (words64 * 8 > off) return false;
     off -= words64 * 8;
@@ -199,7 +249,7 @@ bool LinuxPrepareStack(PROCESS *p)
     w[k++] = (uint64_t)argc;
     for (int i = 0; i < argc; i++) w[k++] = argv_va[i];
     w[k++] = 0;
-    for (int i = 0; i < MAX_ENV; i++) w[k++] = env_va[i];
+    for (int i = 0; i < envc; i++) w[k++] = env_va[i];
     w[k++] = 0;
     for (size_t i = 0; i < naux; i++) { w[k++] = aux[i][0]; w[k++] = aux[i][1]; }
 #undef PUSH
@@ -210,12 +260,46 @@ bool LinuxPrepareStack(PROCESS *p)
     return true;
 }
 
+static const char *const DefaultEnv[] = {
+    "PATH=/bin:/usr/bin", "HOME=/home/admin", "USER=admin", "LOGNAME=admin", "TERM=xterm", "PWD=/",
+};
+
+/* First start of a spawned process: fd table, cwd, and a stack from p->exe / p->args and a default environment. */
+bool LinuxPrepareStack(PROCESS *p)
+{
+    LSTATE *s = ExAllocateZeroPool(sizeof(LSTATE));
+    if (!s) return false;
+    p->lx = s;
+    s->fd[0].kind = LF_STDIN;
+    s->fd[1].kind = s->fd[2].kind = LF_STDOUT;
+    strlcpy(s->cwd, ShCwd(), sizeof(s->cwd));
+
+    /* argv[0] = executable path; the rest is p->args split on spaces (the shell passes one string) */
+    char a[128];
+    strlcpy(a, p->args, sizeof(a));
+    char *argv[MAX_ARGS];
+    int argc = 0;
+    argv[argc++] = p->exe;
+    for (char *c = a; *c && argc < 24; ) {
+        while (*c == ' ') c++;
+        if (!*c) break;
+        argv[argc++] = c;
+        while (*c && *c != ' ') c++;
+        if (*c) *c++ = 0;
+    }
+    char *envp[ARRAY_SIZE(DefaultEnv)];
+    for (size_t i = 0; i < ARRAY_SIZE(DefaultEnv); i++) envp[i] = (char *)DefaultEnv[i];
+    return BuildStack(p, argc, argv, (int)ARRAY_SIZE(DefaultEnv), envp);
+}
+
 /* ---- system call numbers -------------------------------------------------------------------- */
 
 enum {
     LX_READ = 0, LX_WRITE = 1, LX_OPEN = 2, LX_CLOSE = 3, LX_STAT = 4, LX_FSTAT = 5, LX_LSTAT = 6, LX_LSEEK = 8,
     LX_MMAP = 9, LX_MPROTECT = 10, LX_MUNMAP = 11, LX_BRK = 12, LX_RT_SIGACTION = 13, LX_RT_SIGPROCMASK = 14,
-    LX_IOCTL = 16, LX_PREAD64 = 17, LX_PWRITE64 = 18, LX_READV = 19, LX_WRITEV = 20, LX_ACCESS = 21,
+    LX_IOCTL = 16, LX_PIPE = 22, LX_PIPE2 = 293, LX_FORK = 57, LX_VFORK = 58, LX_CLONE = 56, LX_EXECVE = 59,
+    LX_WAIT4 = 61, LX_KILL = 62, LX_TKILL = 200, LX_TGKILL = 234, LX_SETPGID = 109, LX_GETPGRP = 111, LX_SETSID = 112, LX_GETPGID = 121, LX_GETSID = 124,
+    LX_PREAD64 = 17, LX_PWRITE64 = 18, LX_READV = 19, LX_WRITEV = 20, LX_ACCESS = 21,
     LX_SCHED_YIELD = 24, LX_MADVISE = 28, LX_DUP = 32, LX_DUP2 = 33, LX_NANOSLEEP = 35, LX_GETPID = 39, LX_EXIT = 60,
     LX_UNAME = 63, LX_FCNTL = 72, LX_FLOCK = 73, LX_FSYNC = 74, LX_FDATASYNC = 75, LX_TRUNCATE = 76,
     LX_FTRUNCATE = 77, LX_GETCWD = 79, LX_CHDIR = 80, LX_RENAME = 82, LX_MKDIR = 83, LX_RMDIR = 84, LX_UNLINK = 87,
@@ -238,6 +322,7 @@ enum {
 #define O_TRUNC     0x200
 #define O_APPEND    0x400
 #define O_DIRECTORY 0x10000
+#define O_CLOEXEC   0x80000
 
 #define MAP_FIXED      0x10
 #define MAP_ANONYMOUS  0x20
@@ -459,12 +544,51 @@ out:
     return r;
 }
 
+static int64_t PipeRead(PROCESS *p, PIPE *pp, uint64_t uva, uint64_t n)
+{
+    if (!n) return 0;
+    while (!pp->count) {
+        if (pp->writers <= 0) return 0;                          /* EOF */
+        PipeWait(pp);
+    }
+    size_t c = pp->count < n ? pp->count : (size_t)n;
+    for (size_t done = 0; done < c; ) {
+        size_t chunk = PIPE_SIZE - pp->head;                     /* up to the wrap point */
+        if (chunk > c - done) chunk = c - done;
+        if (!VmCopyToUser(p, uva + done, pp->buf + pp->head, chunk)) return done ? (int64_t)done : LERR(L_EFAULT);
+        pp->head = (pp->head + chunk) % PIPE_SIZE;
+        pp->count -= chunk;
+        done += chunk;
+    }
+    PipeWake(pp);
+    return (int64_t)c;
+}
+
+static int64_t PipeWrite(PROCESS *p, PIPE *pp, uint64_t uva, uint64_t n)
+{
+    uint64_t done = 0;
+    while (done < n) {
+        if (pp->readers <= 0) return done ? (int64_t)done : LERR(L_EPIPE);
+        if (pp->count == PIPE_SIZE) { PipeWait(pp); continue; }
+        size_t tail = (pp->head + pp->count) % PIPE_SIZE;
+        size_t chunk = PIPE_SIZE - pp->count;
+        if (chunk > PIPE_SIZE - tail) chunk = PIPE_SIZE - tail;
+        if (chunk > n - done) chunk = (size_t)(n - done);
+        if (!VmCopyFromUser(p, pp->buf + tail, uva + done, chunk)) return done ? (int64_t)done : LERR(L_EFAULT);
+        pp->count += chunk;
+        done += chunk;
+        PipeWake(pp);
+    }
+    return (int64_t)done;
+}
+
 static int64_t DoRead(PROCESS *p, int64_t fd, uint64_t uva, uint64_t n)
 {
     LFD *f = GetFd(p, fd);
     if (!f) return LERR(L_EBADF);
     if (f->kind == LF_STDIN) return StdinRead(p, uva, n);
-    if (f->kind == LF_STDOUT) return LERR(L_EBADF);
+    if (f->kind == LF_STDOUT || f->kind == LF_PIPE_W) return LERR(L_EBADF);
+    if (f->kind == LF_PIPE_R) return PipeRead(p, f->pipe, uva, n);
     int64_t r = ReadAt(p, f, uva, n, f->off);
     if (r > 0 && f->kind == LF_FILE) f->off += (uint64_t)r;
     return r;
@@ -474,7 +598,8 @@ static int64_t DoWrite(PROCESS *p, int64_t fd, uint64_t uva, uint64_t n)
 {
     LFD *f = GetFd(p, fd);
     if (!f) return LERR(L_EBADF);
-    if (f->kind == LF_STDIN) return LERR(L_EBADF);
+    if (f->kind == LF_STDIN || f->kind == LF_PIPE_R) return LERR(L_EBADF);
+    if (f->kind == LF_PIPE_W) return PipeWrite(p, f->pipe, uva, n);
     if (f->kind == LF_FILE && (f->flags & O_APPEND)) {
         FILE_INFO fi;
         if (ST_SUCCESS(VfsStat(f->path, &fi))) f->off = fi.size;
@@ -510,6 +635,7 @@ static int64_t DoOpen(PROCESS *p, const char *path, uint32_t flags)
     LFD *f = &LX(p)->fd[fd];
     memset(f, 0, sizeof(*f));
     f->flags = flags;
+    f->cloexec = (flags & O_CLOEXEC) != 0;
     strlcpy(f->path, path, sizeof(f->path));
 
     if (!strcmp(path, "/dev/null"))                              { f->kind = LF_NULL;   return fd; }
@@ -614,18 +740,20 @@ static int64_t DoGetdents(PROCESS *p, int64_t fd, uint64_t uva, uint64_t n)
     return r;
 }
 
-static int64_t DoDup(PROCESS *p, int64_t oldfd, int64_t newfd, bool exact)
+static int64_t DoDup(PROCESS *p, int64_t oldfd, int64_t newfd, bool exact, bool cloexec)
 {
     LFD *f = GetFd(p, oldfd);
     if (!f) return LERR(L_EBADF);
     if (exact) {
         if (newfd < 0 || newfd >= LINUX_MAX_FDS) return LERR(L_EBADF);
         if (newfd == oldfd) return newfd;
+        if (LX(p)->fd[newfd].kind != LF_FREE) FdClose(&LX(p)->fd[newfd]);
     } else {
         newfd = AllocFd(p, (int)newfd);
         if (newfd < 0) return LERR(L_EMFILE);
     }
-    LX(p)->fd[newfd] = *f;                                       /* offset is copied, not shared */
+    FdCopy(&LX(p)->fd[newfd], f);                                /* offset is copied, not shared */
+    LX(p)->fd[newfd].cloexec = cloexec;
     return newfd;
 }
 
@@ -634,8 +762,9 @@ static int64_t DoFcntl(PROCESS *p, int64_t fd, uint64_t cmd, uint64_t arg)
     LFD *f = GetFd(p, fd);
     if (!f) return LERR(L_EBADF);
     switch (cmd) {
-    case 0: case 1030: return DoDup(p, fd, (int64_t)arg, false);   /* F_DUPFD, F_DUPFD_CLOEXEC */
-    case 1: case 2:    return 0;                                   /* F_GETFD / F_SETFD */
+    case 0: case 1030: return DoDup(p, fd, (int64_t)arg, false, cmd == 1030);   /* F_DUPFD, F_DUPFD_CLOEXEC */
+    case 1:            return f->cloexec ? 1 : 0;                  /* F_GETFD */
+    case 2:            f->cloexec = arg & 1; return 0;             /* F_SETFD */
     case 3:            return f->flags;                            /* F_GETFL */
     case 4:            return 0;                                   /* F_SETFL */
     default:           return LERR(L_EINVAL);
@@ -715,6 +844,178 @@ static int64_t DoUname(PROCESS *p, uint64_t uva)
     return VmCopyToUser(p, uva, u, sizeof(u)) ? 0 : LERR(L_EFAULT);
 }
 
+/* ---- terminal ------------------------------------------------------------------------------- */
+
+/* stdin/stdout are terminals only in the text console, and only while the shell has not redirected them. */
+static bool FdIsTty(const LFD *f)
+{
+    if (f->kind == LF_STDIN) return ConInteractive && !ShIn.present;
+    if (f->kind == LF_STDOUT) return ConInteractive && OutIsTty();
+    return false;
+}
+
+static int64_t DoIoctl(PROCESS *p, int64_t fd, uint64_t cmd, uint64_t arg)
+{
+    LFD *f = GetFd(p, fd);
+    if (!f) return LERR(L_EBADF);
+    if (!FdIsTty(f)) return LERR(L_ENOTTY);
+    switch (cmd) {
+    case 0x5401: {                                               /* TCGETS: cooked mode, echo on */
+        uint8_t t[36];
+        memset(t, 0, sizeof(t));
+        uint32_t iflag = 0x500, oflag = 5, cflag = 0xBF, lflag = 0x8A3B;
+        memcpy(t, &iflag, 4); memcpy(t + 4, &oflag, 4); memcpy(t + 8, &cflag, 4); memcpy(t + 12, &lflag, 4);
+        t[17 + 0] = 3; t[17 + 1] = 28; t[17 + 2] = 127; t[17 + 3] = 21; t[17 + 4] = 4; t[17 + 6] = 1;   /* c_cc */
+        return VmCopyToUser(p, arg, t, sizeof(t)) ? 0 : LERR(L_EFAULT);
+    }
+    case 0x5402: case 0x5403: case 0x5404:                       /* TCSETS*: accepted, input stays line-buffered */
+    case 0x5410:                                                 /* TIOCSPGRP */
+        return 0;
+    case 0x5413: {                                               /* TIOCGWINSZ */
+        uint16_t ws[4] = { (uint16_t)HalFbRows(), (uint16_t)HalFbCols(), 0, 0 };
+        return VmCopyToUser(p, arg, ws, sizeof(ws)) ? 0 : LERR(L_EFAULT);
+    }
+    case 0x540F: {                                               /* TIOCGPGRP */
+        int32_t pg = p->pid;
+        return VmCopyToUser(p, arg, &pg, 4) ? 0 : LERR(L_EFAULT);
+    }
+    default:
+        return LERR(L_ENOTTY);
+    }
+}
+
+/* ---- processes ------------------------------------------------------------------------------ */
+
+/* fork / clone(SIGCHLD) / vfork: the child resumes after the syscall instruction with rax = 0. The register
+ * file is the frame KiSyscallEntry (syscall.S) pushed on this thread's kernel stack. */
+static int64_t DoFork(PROCESS *p, uint64_t child_sp)
+{
+    THREAD *t = KeCurrentThread();
+    const uint64_t *top = (const uint64_t *)t->kstack_top;
+    USER_REGS r;
+    memset(&r, 0, sizeof(r));
+    r.rip = top[-2];
+    r.rflags = top[-3] | 0x202;
+    r.rsp = child_sp ? child_sp : top[-1];
+    r.rcx = r.rip; r.r11 = r.rflags;
+    r.rbp = top[-4]; r.rbx = top[-5]; r.r12 = top[-6]; r.r13 = top[-7]; r.r14 = top[-8]; r.r15 = top[-9];
+    r.rdi = top[-10]; r.rsi = top[-11]; r.rdx = top[-12]; r.r10 = top[-13]; r.r8 = top[-14]; r.r9 = top[-15];
+    STATUS err = ST_OK;
+    int pid = ProcFork(p, &r, &err);
+    return pid < 0 ? LinuxErrno(err) : pid;
+}
+
+static int64_t DoWait4(PROCESS *p, int32_t pid, uint64_t ustatus, uint64_t options)
+{
+    for (;;) {
+        bool have_child = false;
+        for (int i = 0; ; i++) {
+            PROCESS *c = ProcAt(i);
+            if (!c) break;
+            if (c->ppid != p->pid || (pid > 0 && c->pid != pid)) continue;
+            have_child = true;
+            if (c->alive) continue;
+            int code = c->exit_code, cpid = c->pid;
+            ProcReap(c);
+            int32_t status = code == 139 ? 11 : (code & 0xFF) << 8;      /* a crash reads as "killed by SIGSEGV" */
+            if (ustatus && !VmCopyToUser(p, ustatus, &status, 4)) return LERR(L_EFAULT);
+            return cpid;
+        }
+        if (!have_child) return LERR(L_ECHILD);
+        if (options & 1) return 0;                                       /* WNOHANG */
+        KeWaitEvent(&p->child_event, 0);
+    }
+}
+
+#define EXEC_POOL 12288
+
+/* Copies a NULL-terminated array of user strings into 'pool'; returns the count or -1. */
+static int GatherStrings(PROCESS *p, uint64_t uarr, char *pool, size_t *used, char **out, int max)
+{
+    int n = 0;
+    if (!uarr) return 0;
+    for (;; n++) {
+        uint64_t sp;
+        if (!VmCopyFromUser(p, &sp, uarr + 8 * (uint64_t)n, 8)) return -1;
+        if (!sp) return n;
+        if (n >= max || *used >= EXEC_POOL) return -1;
+        if (!VmUserStrcpy(p, pool + *used, sp, EXEC_POOL - *used)) return -1;
+        out[n] = pool + *used;
+        *used += strlen(pool + *used) + 1;
+    }
+}
+
+static const char *BaseNameOf(const char *path)
+{
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+/* execve: build the new image in a fresh address space, and only then drop the old one. */
+static int64_t DoExecve(PROCESS *p, uint64_t upath, uint64_t uargv, uint64_t uenvp)
+{
+    char path[VFS_PATH_MAX];
+    int64_t pr = UserPathAt(p, AT_FDCWD, upath, path, false);
+    if (pr < 0) return pr;
+    FILE_INFO fi;
+    STATUS st = VfsStat(path, &fi);
+    if (!ST_SUCCESS(st)) return LinuxErrno(st);
+    if (fi.attr & FA_DIRECTORY) return LERR(L_ENOEXEC);
+
+    char *pool = ExAllocatePool(EXEC_POOL);
+    if (!pool) return LERR(L_ENOMEM);
+    char *argv[MAX_ARGS], *envp[MAX_ENV];
+    size_t used = 0;
+    int argc = GatherStrings(p, uargv, pool, &used, argv, MAX_ARGS);
+    int envc = argc < 0 ? -1 : GatherStrings(p, uenvp, pool, &used, envp, MAX_ENV);
+    if (argc < 0 || envc < 0) { ExFreePool(pool); return LERR(L_E2BIG); }
+    if (argc == 0) { argv[0] = path; argc = 1; }
+
+    /* what to put back if the new image cannot be loaded */
+    uint64_t *o_pml4 = p->pml4, o_phys = p->pml4_phys, o_entry = p->entry, o_brk = p->brk, o_brk_end = p->brk_end;
+    uint64_t o_phdr = p->phdr_va, o_phnum = p->phnum, o_phent = p->phent, o_sp = p->user_sp, o_mmap = p->mmap_next;
+    bool o_linux = p->linux_abi;
+    char o_exe[VFS_PATH_MAX], o_name[sizeof(p->name)];
+    strlcpy(o_exe, p->exe, sizeof(o_exe));
+    strlcpy(o_name, p->name, sizeof(o_name));
+
+    int64_t err = LERR(L_ENOMEM);
+    p->pml4_phys = VmCreateSpace(&p->pml4);
+    if (!p->pml4_phys) goto restore;
+    st = ElfLoad(p, path);
+    if (!ST_SUCCESS(st) || !p->linux_abi) { err = LERR(L_ENOEXEC); goto fail; }
+    if (!VmMapAnon(p->pml4, USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_SIZE / PAGE_SIZE, VM_WRITE | VM_NOEXEC)) goto fail;
+    strlcpy(p->exe, path, sizeof(p->exe));
+    strlcpy(p->name, BaseNameOf(path), sizeof(p->name));
+    p->mmap_next = USER_MMAP_BASE;
+    if (!BuildStack(p, argc, argv, envc, envp)) { err = LERR(L_E2BIG); goto fail; }
+
+    /* point of no return: switch to the new space, free the old one */
+    __asm__ volatile("mov %0, %%cr3" : : "r"(p->pml4_phys) : "memory");
+    VmDestroySpace(o_pml4, o_phys);
+    p->fs_base = 0;
+    SetFsBase(0);
+    for (int i = 0; i < LINUX_MAX_FDS; i++) {
+        LFD *f = &LX(p)->fd[i];
+        if (f->kind != LF_FREE && f->cloexec) FdClose(f);
+    }
+    ExFreePool(pool);
+    KeLog("ps", "pid %d: exec %s", p->pid, p->exe);
+    KiEnterUser(p->entry, p->user_sp, 0);
+    return 0;                                                    /* not reached */
+
+fail:
+    VmDestroySpace(p->pml4, p->pml4_phys);
+restore:
+    p->pml4 = o_pml4; p->pml4_phys = o_phys; p->entry = o_entry; p->brk = o_brk; p->brk_end = o_brk_end;
+    p->phdr_va = o_phdr; p->phnum = o_phnum; p->phent = o_phent; p->user_sp = o_sp; p->mmap_next = o_mmap;
+    p->linux_abi = o_linux;
+    strlcpy(p->exe, o_exe, sizeof(p->exe));
+    strlcpy(p->name, o_name, sizeof(p->name));
+    ExFreePool(pool);
+    return err;
+}
+
 /* ---- the dispatcher ------------------------------------------------------------------------- */
 
 #define PATH_OR_RET(dirfd, uva, var, empty_ok) \
@@ -750,7 +1051,7 @@ int64_t LinuxSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_
     case LX_CLOSE: {
         LFD *f = GetFd(p, (int64_t)a1);
         if (!f) return LERR(L_EBADF);
-        f->kind = LF_FREE;
+        FdClose(f);
         return 0;
     }
 
@@ -845,9 +1146,28 @@ int64_t LinuxSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_
     case LX_READLINK: case LX_READLINKAT:
         return LERR(L_EINVAL);                                   /* there are no symbolic links */
 
-    case LX_DUP:  return DoDup(p, (int64_t)a1, 0, false);
-    case LX_DUP2: return DoDup(p, (int64_t)a1, (int64_t)a2, true);
-    case LX_DUP3: return a1 == a2 ? LERR(L_EINVAL) : DoDup(p, (int64_t)a1, (int64_t)a2, true);
+    case LX_DUP:  return DoDup(p, (int64_t)a1, 0, false, false);
+    case LX_DUP2: return DoDup(p, (int64_t)a1, (int64_t)a2, true, false);
+    case LX_DUP3: return a1 == a2 ? LERR(L_EINVAL) : DoDup(p, (int64_t)a1, (int64_t)a2, true, (a3 & O_CLOEXEC) != 0);
+
+    case LX_PIPE: case LX_PIPE2: {
+        int r = AllocFd(p, 0);
+        if (r < 0) return LERR(L_EMFILE);
+        LX(p)->fd[r].kind = LF_PIPE_R;                           /* reserve the first slot before looking for the second */
+        int w = AllocFd(p, 0);
+        LX(p)->fd[r].kind = LF_FREE;
+        if (w < 0) return LERR(L_EMFILE);
+        PIPE *pp = PipeCreate();
+        if (!pp) return LERR(L_ENOMEM);
+        bool cloexec = num == LX_PIPE2 && (a2 & O_CLOEXEC);
+        LFD *fr = &LX(p)->fd[r], *fw = &LX(p)->fd[w];
+        memset(fr, 0, sizeof(*fr)); memset(fw, 0, sizeof(*fw));
+        fr->kind = LF_PIPE_R; fr->pipe = pp; fr->cloexec = cloexec;
+        fw->kind = LF_PIPE_W; fw->pipe = pp; fw->cloexec = cloexec; fw->flags = 1;
+        int32_t fds[2] = { r, w };
+        if (!VmCopyToUser(p, a1, fds, sizeof(fds))) { FdClose(fr); FdClose(fw); return LERR(L_EFAULT); }
+        return 0;
+    }
     case LX_FCNTL: return DoFcntl(p, (int64_t)a1, a2, a3);
 
     case LX_CHMOD: case LX_FCHMOD: case LX_CHOWN: case LX_FCHOWN: case LX_FCHMODAT: case LX_FSYNC: case LX_FDATASYNC:
@@ -857,7 +1177,32 @@ int64_t LinuxSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_
         return 022;
 
     case LX_IOCTL:
-        return LERR(L_ENOTTY);                                   /* no terminal attributes: stdio behaves like pipes */
+        return DoIoctl(p, (int64_t)a1, a2, a3);
+
+    case LX_FORK: case LX_VFORK:
+        return DoFork(p, 0);
+    case LX_CLONE:
+        if (a1 & 0x10000) return LERR(L_ENOSYS);                  /* CLONE_THREAD: no threads yet */
+        return DoFork(p, a2);                                     /* CLONE_VM|CLONE_VFORK (posix_spawn) works on a copy */
+    case LX_EXECVE:
+        return DoExecve(p, a1, a2, a3);
+    case LX_WAIT4:
+        return DoWait4(p, (int32_t)a1, a2, a3);
+    case LX_KILL: case LX_TKILL: case LX_TGKILL: {
+        int64_t target = (int64_t)(int32_t)a1;
+        int sig = (int)(num == LX_TGKILL ? a3 : a2);
+        if (num == LX_TGKILL) target = (int64_t)(int32_t)a2;
+        if (target != p->pid && !ProcFind((int)target)) return LERR(L_ESRCH);
+        if (!sig) return 0;
+        if (target != p->pid) return LERR(L_ENOSYS);             /* signalling other processes is not implemented */
+        HalEnableInterrupts();
+        ProcExit(p, 128 + sig);                                   /* default action of a fatal signal */
+        KeExitThread(128 + sig);
+    }
+    case LX_SETPGID:
+        return 0;
+    case LX_GETPGRP: case LX_GETPGID: case LX_GETSID: case LX_SETSID:
+        return p->pid;
 
     /* ---- memory ---- */
     case LX_MMAP:
@@ -890,7 +1235,7 @@ int64_t LinuxSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_
     case LX_GETPID: case LX_GETTID: case LX_SET_TID_ADDRESS:
         return p->pid;
     case LX_GETPPID:
-        return 1;
+        return p->ppid ? p->ppid : 1;
     case LX_GETUID: case LX_GETGID: case LX_GETEUID: case LX_GETEGID:
         return 0;
 

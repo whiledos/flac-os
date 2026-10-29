@@ -88,4 +88,32 @@ KiEnterUser:
     xorl  %r15d, %r15d
     iretq
 
+/* void KiEnterUserRegs(const USER_REGS *regs): jump to ring 3 with the whole register file (fork child) */
+    .global KiEnterUserRegs
+KiEnterUserRegs:
+    cli
+    movq  $0x1B, %rax
+    pushq %rax                  /* SS  */
+    pushq 128(%rdi)             /* RSP */
+    pushq 136(%rdi)             /* RFLAGS */
+    movq  $0x23, %rax
+    pushq %rax                  /* CS  */
+    pushq 120(%rdi)             /* RIP */
+    movq  0(%rdi),   %rax
+    movq  8(%rdi),   %rbx
+    movq  16(%rdi),  %rcx
+    movq  24(%rdi),  %rdx
+    movq  32(%rdi),  %rsi
+    movq  48(%rdi),  %rbp
+    movq  56(%rdi),  %r8
+    movq  64(%rdi),  %r9
+    movq  72(%rdi),  %r10
+    movq  80(%rdi),  %r11
+    movq  88(%rdi),  %r12
+    movq  96(%rdi),  %r13
+    movq  104(%rdi), %r14
+    movq  112(%rdi), %r15
+    movq  40(%rdi),  %rdi
+    iretq
+
     .section .note.GNU-stack,"",@progbits

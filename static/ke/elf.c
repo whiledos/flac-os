@@ -19,6 +19,7 @@ typedef struct __attribute__((packed)) {
 } ELF_PHDR;
 
 #define PT_LOAD 1
+#define PT_INTERP 3
 #define PT_PHDR 6
 #define PF_W    2
 
@@ -42,9 +43,14 @@ STATUS ElfLoad(PROCESS *p, const char *path)
 
     ELF_EHDR *eh = (ELF_EHDR *)img;
     st = ST_INVALID;
-    if (have < fi.size || memcmp(eh->ident, "\x7f" "ELF", 4) || eh->ident[4] != 2 || eh->machine != 62 || eh->type != 2 ||
+    if (have < fi.size || memcmp(eh->ident, "\x7f" "ELF", 4) || eh->ident[4] != 2 || eh->machine != 62 || (eh->type != 2 && eh->type != 3) ||
         eh->phentsize != sizeof(ELF_PHDR) || eh->phoff + (uint64_t)eh->phnum * sizeof(ELF_PHDR) > fi.size)
         goto out;
+
+    /* static PIE (ET_DYN) is loaded at a fixed base and relocates itself; a dynamic interpreter is not supported */
+    uint64_t bias = eh->type == 3 ? USER_IMAGE_BASE : 0;
+    for (int i = 0; i < eh->phnum; i++)
+        if (((ELF_PHDR *)(img + eh->phoff) + i)->type == PT_INTERP) goto out;
 
     p->linux_abi = eh->ident[7] != ELFOSABI_VIVID;
     p->phnum = eh->phnum;
@@ -52,24 +58,25 @@ STATUS ElfLoad(PROCESS *p, const char *path)
     p->phdr_va = 0;
     for (int i = 0; i < eh->phnum; i++) {
         ELF_PHDR *ph = (ELF_PHDR *)(img + eh->phoff) + i;
-        if (ph->type == PT_PHDR) p->phdr_va = ph->vaddr;
-        else if (ph->type == PT_LOAD && ph->offset == 0 && !p->phdr_va) p->phdr_va = ph->vaddr + eh->phoff;
+        if (ph->type == PT_PHDR) p->phdr_va = ph->vaddr + bias;
+        else if (ph->type == PT_LOAD && ph->offset == 0 && !p->phdr_va) p->phdr_va = ph->vaddr + bias + eh->phoff;
     }
     for (int i = 0; i < eh->phnum; i++) {
         ELF_PHDR *ph = (ELF_PHDR *)(img + eh->phoff) + i;
         if (ph->type != PT_LOAD || !ph->memsz) continue;
-        if (ph->vaddr < USER_IMAGE_BASE || ph->vaddr + ph->memsz > USER_HEAP_BASE ||
+        uint64_t va0 = ph->vaddr + bias;
+        if (va0 < USER_IMAGE_BASE || va0 + ph->memsz > USER_HEAP_BASE ||
             ph->offset + ph->filesz > fi.size || ph->filesz > ph->memsz)
             goto out;
 
-        uint64_t first = ph->vaddr & ~0xFFFULL, last = (ph->vaddr + ph->memsz + 0xFFF) & ~0xFFFULL;
+        uint64_t first = va0 & ~0xFFFULL, last = (va0 + ph->memsz + 0xFFF) & ~0xFFFULL;
         for (uint64_t va = first; va < last; va += PAGE_SIZE) {
             if (VmTranslate(p->pml4, va)) continue;           /* page shared by two segments */
             if (!VmMapAnon(p->pml4, va, 1, VM_WRITE)) { st = ST_NO_MEMORY; goto out; }
         }
-        if (!VmCopyToUser(p, ph->vaddr, img + ph->offset, (size_t)ph->filesz)) goto out;
+        if (!VmCopyToUser(p, va0, img + ph->offset, (size_t)ph->filesz)) goto out;
     }
-    p->entry = eh->entry;
+    p->entry = eh->entry + bias;
     p->brk = p->brk_end = USER_HEAP_BASE;
     st = ST_OK;
 out:

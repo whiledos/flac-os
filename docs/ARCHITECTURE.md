@@ -112,7 +112,12 @@ Rust-crate `static_fat32` собирается как `staticlib` для `x86_64
   в журнал. У процесса своя таблица дескрипторов (64), свой cwd; файлы — `open/openat/read/write/pread/readv/lseek/
   fstat/stat/getdents64/rename/unlink/mkdir/rmdir/chdir/getcwd/dup/fcntl`, `/dev/null|zero|urandom|tty`, файловый
   `mmap` (приватная копия). stdin — буфер канала/перенаправления шелла, а в текстовой консоли — клавиатура (строками).
-  Тесты: `user/linux/lhello.c`, `lfiles.c` (`/bin/lhello`, `/bin/lfiles`). `fork/execve/pipe` и PIE — следующие шаги.
+  Процессы: `fork/vfork/clone` (без CLONE_THREAD; полная копия адресного пространства, без copy-on-write),
+  `execve` (новый образ собирается в новом адресном пространстве и подменяет старое только при успехе), `wait4`,
+  `pipe/pipe2` (блокирующее чтение/запись, EOF и EPIPE), `dup2` с закрытием целевого fd, `FD_CLOEXEC`, `kill` самому себе.
+  Статический PIE (ET_DYN без интерпретатора) грузится по адресу 4 МиБ и перемещает себя сам. В текстовой консоли
+  stdin/stdout — терминал (`TCGETS`, `TIOCGWINSZ`). Не поддержаны: потоки, сигналы, динамический линковщик.
+  Тесты: `user/linux/lhello.c`, `lfiles.c`, `lfork.c`, `lpie.c` (`/bin/l*`).
 * **IPC** (`ke/proc.c`): у процесса почтовый ящик из 64-байтовых сообщений; shared memory — сегменты
   физических страниц, отображаемые в несколько процессов.
 * **Ввод**: клавиатура и PS/2-мышь (с колесом) по IRQ 1/12 в кольцевые буферы.

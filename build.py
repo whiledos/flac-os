@@ -132,9 +132,10 @@ def build_linux():
         o = uobj / (src.stem + ".o")
         exe = out_dir / src.stem
         print("  LCC ", src.relative_to(ROOT))
-        run([clang, *flags, "-c", src, "-o", o])
-        run([lld, "-nostdlib", "-static", "--image-base=0x400000", "-z", "max-page-size=0x1000", "-z", "norelro",
-             "-o", exe, o])
+        pie = src.stem.endswith("pie")                       # lpie.c: static PIE, loaded by the kernel at 0x400000
+        run([clang, *flags, "-fPIE" if pie else "-fno-pie", "-c", src, "-o", o])
+        link = ["-pie", "--no-dynamic-linker"] if pie else ["-static", "--image-base=0x400000"]
+        run([lld, "-nostdlib", *link, "-z", "max-page-size=0x1000", "-z", "norelro", "-o", exe, o])
         result[src.stem] = exe
     return result
 
