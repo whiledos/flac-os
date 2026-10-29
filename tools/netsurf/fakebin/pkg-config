@@ -1,0 +1,23 @@
+#!/bin/sh
+# A pkg-config stand-in for reading the NetSurf Makefiles: every library we build ourselves "exists".
+want=""
+for a in "$@"; do
+  case "$a" in
+    --exists|--cflags|--libs|--modversion|--print-errors|--short-errors|--static) mode="$a";;
+    --atleast-version=*|--exact-version=*|--max-version=*) ;;
+    --variable=*) var="${a#--variable=}";;
+    -*) ;;
+    *) want="$want $a";;
+  esac
+done
+for p in $want; do
+  case "$p" in
+    libcss|libdom|libhubbub|libparserutils|libwapcaplet|libnsutils|libutf8proc|libnslog|libnspsl|libnsbmp|libnsgif|expat) ;;
+    *) exit 1;;
+  esac
+done
+case "$mode" in
+  --modversion) echo "9.9.9";;
+  --cflags|--libs) echo "";;
+esac
+exit 0

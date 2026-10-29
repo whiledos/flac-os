@@ -10,6 +10,7 @@ Tools (clang, ld.lld, cargo, qemu) are looked up on PATH, then in the scoop
 install directories.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -112,6 +113,24 @@ def build_user():
         data[7] = ELFOSABI_VIVID                 # e_ident[EI_OSABI]: the kernel runs everything without it as a Linux program
         exe.write_bytes(data)
         result[app.stem] = exe
+    return result
+
+
+def build_musl():
+    """Builds user/linux/musl/*.c with a real libc: zig cc -target x86_64-linux-musl -static (skipped without zig). Returns {name: path}."""
+    src_dir = USER / "linux" / "musl"
+    zig = shutil.which("zig")
+    if not src_dir.exists() or not zig:
+        return {}
+    out_dir = BUILD / "musl"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    result = {}
+    for src in sorted(src_dir.glob("*.c")):
+        exe = out_dir / src.stem
+        if not exe.exists() or exe.stat().st_mtime < src.stat().st_mtime:
+            print("  ZCC ", src.relative_to(ROOT))
+            run([zig, "cc", "-target", "x86_64-linux-musl", "-static", "-O2", "-s", src, "-o", exe])
+        result[src.stem] = exe
     return result
 
 
@@ -251,7 +270,29 @@ def chime_wav():
     return buf.getvalue()
 
 
-def build_image(kernel, apps):
+def netsurf_files():
+    """NetSurf (tools/netsurf/build.py) and its resources for the image: ({image path: bytes}, executable or None)."""
+    exe = BUILD / "netsurf" / "netsurf"
+    res = ROOT / "third_party" / "netsurf" / "netsurf" / "resources"
+    if not exe.exists() or not res.exists():
+        return {}, None
+    base = "/usr/share/netsurf/"
+    files = {}
+    for n in ("adblock.css", "default.css", "internal.css", "quirks.css", "netsurf.png", "favicon.png"):
+        files[base + n] = (res / n).read_bytes()
+    for n in ("credits.html", "licence.html", "welcome.html"):
+        files[base + n] = (res / "en" / n).read_bytes()
+    files[base + "user.css"] = b""
+    msgs = {}
+    for line in (res / "FatMessages").read_text(encoding="utf-8").splitlines():     # en.<platform>.Key:Value, "fb" overrides "all"
+        m = re.match(r"^en\.(all|fb)\.([^:]+):(.*)$", line)
+        if m and (m.group(1) == "fb" or m.group(2) not in msgs):
+            msgs[m.group(2)] = m.group(3)
+    files[base + "Messages"] = "".join("%s:%s\n" % kv for kv in msgs.items()).encode("utf-8")
+    return files, exe
+
+
+def build_image(kernel, apps, extra=None):
     import mkimage
     print("  IMG ", (BUILD / "static.img").relative_to(ROOT))
 
@@ -269,6 +310,8 @@ def build_image(kernel, apps):
         img.add_file("/limine.conf", LIMINE_CONF.encode())
         img.add_file("/boot/static.sys", kernel.read_bytes())
         img.add_file("/etc/vivid/system.ini", system_ini())
+        for path, data in (extra or {}).items():
+            img.add_file(path, data)
         img.add_file("/etc/ssl/roots.bin", roots_bin())
         img.add_file("/etc/vivid/users.ini", b"[admin]\nuid=1000\nsalt=\nhash=\nhome=/home/admin\n\n")     # accounts; passwords are added with `passwd`
         img.add_file("/etc/passwd", b"admin:x:1000:1000:admin:/home/admin:/bin/zsh\n")
@@ -302,7 +345,11 @@ def build():
     kernel = link(objs, lib)
     apps = build_user()
     apps.update(build_linux())
-    build_image(kernel, apps)
+    apps.update(build_musl())
+    ns_files, ns_exe = netsurf_files()
+    if ns_exe:
+        apps["netsurf"] = ns_exe
+    build_image(kernel, apps, ns_files)
     print("ok: %s (%d KiB)" % (kernel.relative_to(ROOT), kernel.stat().st_size // 1024))
 
 

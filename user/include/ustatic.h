@@ -9,12 +9,19 @@
 #include "abi.h"
 #include "rtl.h"
 
+/* A Linux program (the ported NetSurf) reaches the Vivid system calls as Linux call numbers 1000 + n. */
+#ifdef VIVID_FROM_LINUX
+#define VIVID_SYS_BASE 1000
+#else
+#define VIVID_SYS_BASE 0
+#endif
+
 static inline int64_t sys6(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
 {
     int64_t r;
     register uint64_t r10 __asm__("r10") = d;
     register uint64_t r8 __asm__("r8") = e;
-    __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8) : "rcx", "r11", "memory");
+    __asm__ volatile("syscall" : "=a"(r) : "a"(n + VIVID_SYS_BASE), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8) : "rcx", "r11", "memory");
     return r;
 }
 
@@ -111,6 +118,8 @@ static inline char *strdup_(const char *s)
     return p;
 }
 
+#ifndef VIVID_FROM_LINUX
 int main(const char *args);
+#endif
 
 #endif

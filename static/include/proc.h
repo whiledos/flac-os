@@ -109,6 +109,7 @@ void     ProcInit(void);
 /* ---- syscalls (syscall.c / syscall.S) ---- */
 void     SyscallInit(void);
 int64_t  KiSyscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
+int64_t  VividSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
 void     KiEnterUser(uint64_t entry, uint64_t user_rsp, uint64_t arg);
 void     ProcReap(PROCESS *p);
 

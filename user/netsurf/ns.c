@@ -1,0 +1,554 @@
+/*
+ * NetSurf for Vivid: the frontend. NetSurf (the browser engine: HTML5 parsing, CSS, layout, images) runs as a
+ * Linux program on the Linux ABI layer; this file provides what a NetSurf frontend must: a window with a page
+ * area, plotters that draw into it, font metrics, bitmaps, timers, and the main loop. The Vivid side (the window,
+ * fonts, network) is in vgui.c; this file never includes a Vivid header.
+ */
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "utils/config.h"
+#include "utils/errors.h"
+#include "utils/log.h"
+#include "utils/messages.h"
+#include "utils/filepath.h"
+#include "utils/file.h"
+#include "utils/nsoption.h"
+#include "utils/nsurl.h"
+#include "netsurf/bitmap.h"
+#include "netsurf/browser_window.h"
+#include "netsurf/browser.h"
+#include "netsurf/content.h"
+#include "netsurf/fetch.h"
+#include "netsurf/keypress.h"
+#include "netsurf/layout.h"
+#include "netsurf/misc.h"
+#include "netsurf/mouse.h"
+#include "netsurf/netsurf.h"
+#include "netsurf/plotters.h"
+#include "netsurf/plot_style.h"
+#include "netsurf/types.h"
+#include "netsurf/url_db.h"
+#include "netsurf/cookie_db.h"
+#include "netsurf/window.h"
+#include "desktop/browser_history.h"
+#include "desktop/gui_table.h"
+#include "content/fetch.h"
+
+#include "vgui.h"
+
+#define RES "/usr/share/netsurf/"
+
+nserror vfetch_register(void);
+bool vfetch_busy(void);
+
+/* ---- bitmaps ----------------------------------------------------------------------------------------------- */
+
+struct bitmap {
+    uint32_t *px;                                /* R, G, B, A bytes in memory */
+    int w, h;
+    bool opaque;
+};
+
+static void *bm_create(int w, int h, enum gui_bitmap_flags flags)
+{
+    struct bitmap *b = calloc(1, sizeof(*b));
+    if (!b) return NULL;
+    b->w = w; b->h = h;
+    b->opaque = (flags & BITMAP_OPAQUE) != 0;
+    b->px = calloc((size_t)w * (size_t)h, 4);
+    if (!b->px) { free(b); return NULL; }
+    return b;
+}
+static void bm_destroy(void *bm) { struct bitmap *b = bm; free(b->px); free(b); }
+static void bm_set_opaque(void *bm, bool o) { ((struct bitmap *)bm)->opaque = o; }
+static bool bm_get_opaque(void *bm) { return ((struct bitmap *)bm)->opaque; }
+static unsigned char *bm_get_buffer(void *bm) { return (unsigned char *)((struct bitmap *)bm)->px; }
+static size_t bm_get_rowstride(void *bm) { return (size_t)((struct bitmap *)bm)->w * 4; }
+static int bm_get_width(void *bm) { return ((struct bitmap *)bm)->w; }
+static int bm_get_height(void *bm) { return ((struct bitmap *)bm)->h; }
+static void bm_modified(void *bm) { (void)bm; }
+static nserror bm_render(struct bitmap *bm, struct hlcache_handle *content) { (void)bm; (void)content; return NSERROR_NOT_IMPLEMENTED; }
+
+static struct gui_bitmap_table bitmap_table = {
+    .create = bm_create, .destroy = bm_destroy, .set_opaque = bm_set_opaque, .get_opaque = bm_get_opaque,
+    .get_buffer = bm_get_buffer, .get_rowstride = bm_get_rowstride, .get_width = bm_get_width,
+    .get_height = bm_get_height, .modified = bm_modified, .render = bm_render,
+};
+
+/* ---- fonts ------------------------------------------------------------------------------------------------- */
+
+static int FontOf(const plot_font_style_t *fs)
+{
+    int px = plot_style_fixed_to_int(fs->size);
+    return vgui_font_select(px, fs->weight >= 600, fs->family == PLOT_FONT_FAMILY_MONOSPACE);
+}
+
+static nserror lay_width(const plot_font_style_t *fs, const char *s, size_t len, int *width)
+{
+    *width = vgui_text_width(FontOf(fs), s, len);
+    return NSERROR_OK;
+}
+
+static nserror lay_position(const plot_font_style_t *fs, const char *s, size_t len, int x, size_t *off, int *actual_x)
+{
+    *off = vgui_text_position(FontOf(fs), s, len, x, actual_x);
+    return NSERROR_OK;
+}
+
+/* Where to break a line: at the last space that still fits in x, else at the first space after it. */
+static nserror lay_split(const plot_font_style_t *fs, const char *s, size_t len, int x, size_t *off, int *actual_x)
+{
+    int font = FontOf(fs);
+    size_t last_fit = 0;
+    int last_fit_x = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] != ' ') continue;
+        int w = vgui_text_width(font, s, i);
+        if (w <= x) { last_fit = i; last_fit_x = w; }
+        else {
+            if (last_fit) { *off = last_fit; *actual_x = last_fit_x; }
+            else { *off = i; *actual_x = w; }
+            return NSERROR_OK;
+        }
+    }
+    if (vgui_text_width(font, s, len) <= x || !last_fit) { *off = len; *actual_x = vgui_text_width(font, s, len); }
+    else { *off = last_fit; *actual_x = last_fit_x; }
+    return NSERROR_OK;
+}
+
+static struct gui_layout_table layout_table = { .width = lay_width, .position = lay_position, .split = lay_split };
+
+/* ---- plotters ---------------------------------------------------------------------------------------------- */
+
+#define RGB_OF(c) ((((c) & 0xFF) << 16) | ((c) & 0xFF00) | (((c) >> 16) & 0xFF))      /* NetSurf colour 0xBBGGRR -> 0xRRGGBB */
+
+static nserror pl_clip(const struct redraw_context *ctx, const struct rect *r)
+{
+    (void)ctx;
+    vgui_clip(r->x0, r->y0, r->x1, r->y1);
+    return NSERROR_OK;
+}
+
+static nserror pl_arc(const struct redraw_context *ctx, const plot_style_t *st, int x, int y, int radius, int a1, int a2)
+{
+    (void)ctx; (void)a1; (void)a2;
+    if (st->stroke_type != PLOT_OP_TYPE_NONE) vgui_disc(x, y, radius, RGB_OF(st->stroke_colour), 0);
+    return NSERROR_OK;
+}
+
+static nserror pl_disc(const struct redraw_context *ctx, const plot_style_t *st, int x, int y, int radius)
+{
+    (void)ctx;
+    if (st->fill_type != PLOT_OP_TYPE_NONE && st->fill_colour != NS_TRANSPARENT) vgui_disc(x, y, radius, RGB_OF(st->fill_colour), 1);
+    else if (st->stroke_type != PLOT_OP_TYPE_NONE) vgui_disc(x, y, radius, RGB_OF(st->stroke_colour), 0);
+    return NSERROR_OK;
+}
+
+static nserror pl_line(const struct redraw_context *ctx, const plot_style_t *st, const struct rect *l)
+{
+    (void)ctx;
+    if (st->stroke_type == PLOT_OP_TYPE_NONE || st->stroke_colour == NS_TRANSPARENT) return NSERROR_OK;
+    int w = plot_style_fixed_to_int(st->stroke_width);
+    vgui_line(l->x0, l->y0, l->x1, l->y1, RGB_OF(st->stroke_colour), w < 1 ? 1 : w, st->stroke_type != PLOT_OP_TYPE_SOLID);
+    return NSERROR_OK;
+}
+
+static nserror pl_rectangle(const struct redraw_context *ctx, const plot_style_t *st, const struct rect *r)
+{
+    (void)ctx;
+    if (st->fill_type != PLOT_OP_TYPE_NONE && st->fill_colour != NS_TRANSPARENT)
+        vgui_fill(r->x0, r->y0, r->x1 - r->x0, r->y1 - r->y0, RGB_OF(st->fill_colour), 255);
+    if (st->stroke_type != PLOT_OP_TYPE_NONE && st->stroke_colour != NS_TRANSPARENT) {
+        int w = plot_style_fixed_to_int(st->stroke_width);
+        if (w < 1) w = 1;
+        unsigned c = RGB_OF(st->stroke_colour);
+        int dash = st->stroke_type != PLOT_OP_TYPE_SOLID;
+        vgui_line(r->x0, r->y0, r->x1 - 1, r->y0, c, w, dash);
+        vgui_line(r->x0, r->y1 - w, r->x1 - 1, r->y1 - w, c, w, dash);
+        vgui_line(r->x0, r->y0, r->x0, r->y1 - 1, c, w, dash);
+        vgui_line(r->x1 - w, r->y0, r->x1 - w, r->y1 - 1, c, w, dash);
+    }
+    return NSERROR_OK;
+}
+
+static nserror pl_polygon(const struct redraw_context *ctx, const plot_style_t *st, const int *p, unsigned n)
+{
+    (void)ctx;
+    if (st->fill_type != PLOT_OP_TYPE_NONE && st->fill_colour != NS_TRANSPARENT) vgui_polygon(p, n, RGB_OF(st->fill_colour));
+    return NSERROR_OK;
+}
+
+static nserror pl_path(const struct redraw_context *ctx, const plot_style_t *st, const float *p, unsigned n, const float t[6])
+{
+    (void)ctx; (void)st; (void)p; (void)n; (void)t;
+    return NSERROR_OK;
+}
+
+static nserror pl_bitmap(const struct redraw_context *ctx, struct bitmap *bm, int x, int y, int w, int h, colour bg, bitmap_flags_t flags)
+{
+    (void)ctx;
+    vgui_blit_rgba(bm->px, bm->w, bm->h, x, y, w, h, RGB_OF(bg), (flags & BITMAPF_REPEAT_X) != 0, (flags & BITMAPF_REPEAT_Y) != 0);
+    return NSERROR_OK;
+}
+
+static nserror pl_text(const struct redraw_context *ctx, const plot_font_style_t *fs, int x, int y, const char *s, size_t len)
+{
+    (void)ctx;
+    vgui_text(FontOf(fs), x, y, s, len, RGB_OF(fs->foreground));
+    return NSERROR_OK;
+}
+
+static const struct plotter_table plotters = {
+    .clip = pl_clip, .arc = pl_arc, .disc = pl_disc, .line = pl_line, .rectangle = pl_rectangle,
+    .polygon = pl_polygon, .path = pl_path, .bitmap = pl_bitmap, .text = pl_text, .option_knockout = true,
+};
+
+/* ---- timers ------------------------------------------------------------------------------------------------ */
+
+#define MAX_SCHED 128
+static struct { bool used; unsigned due; void (*cb)(void *); void *p; } Sched[MAX_SCHED];
+
+static nserror ns_schedule(int ms, void (*cb)(void *), void *p)
+{
+    for (int i = 0; i < MAX_SCHED; i++)                      /* replace or cancel an entry for the same callback and argument */
+        if (Sched[i].used && Sched[i].cb == cb && Sched[i].p == p) Sched[i].used = false;
+    if (ms < 0) return NSERROR_OK;
+    for (int i = 0; i < MAX_SCHED; i++)
+        if (!Sched[i].used) { Sched[i].used = true; Sched[i].due = vgui_ticks() + (unsigned)ms; Sched[i].cb = cb; Sched[i].p = p; return NSERROR_OK; }
+    return NSERROR_NOMEM;
+}
+
+/* Runs what is due; returns the milliseconds until the next timer, or -1 if there is none. */
+static int sched_run(void)
+{
+    unsigned now = vgui_ticks();
+    for (int i = 0; i < MAX_SCHED; i++) {
+        if (Sched[i].used && (int)(Sched[i].due - now) <= 0) {
+            void (*cb)(void *) = Sched[i].cb;
+            void *p = Sched[i].p;
+            Sched[i].used = false;
+            cb(p);
+            now = vgui_ticks();
+        }
+    }
+    int next = -1;
+    for (int i = 0; i < MAX_SCHED; i++) {
+        if (!Sched[i].used) continue;
+        int d = (int)(Sched[i].due - now);
+        if (d < 0) d = 0;
+        if (next < 0 || d < next) next = d;
+    }
+    return next;
+}
+
+/* ---- misc and fetch tables --------------------------------------------------------------------------------------- */
+
+static bool Quit;
+
+static void ns_quit(void) { }
+static nserror ns_launch_url(struct nsurl *url) { (void)url; return NSERROR_NOT_IMPLEMENTED; }
+static nserror ns_login(struct nsurl *url, const char *realm, const char *username, const char *password,
+                        nserror (*cb)(struct nsurl *, const char *, const char *, const char *, void *), void *cbpw)
+{
+    (void)url; (void)realm; (void)username; (void)password; (void)cb; (void)cbpw;
+    return NSERROR_NOT_IMPLEMENTED;
+}
+static nserror ns_present_cookies(const char *term) { (void)term; return NSERROR_NOT_IMPLEMENTED; }
+
+static struct gui_misc_table misc_table = {
+    .schedule = ns_schedule, .quit = ns_quit, .launch_url = ns_launch_url, .login = ns_login, .present_cookies = ns_present_cookies,
+};
+
+static const char *ns_filetype(const char *path)
+{
+    static const struct { const char *ext, *mime; } map[] = {
+        { "html", "text/html" }, { "htm", "text/html" }, { "css", "text/css" }, { "txt", "text/plain" }, { "png", "image/png" },
+        { "jpg", "image/jpeg" }, { "jpeg", "image/jpeg" }, { "gif", "image/gif" }, { "bmp", "image/bmp" }, { "ico", "image/x-icon" },
+        { "svg", "image/svg+xml" }, { "js", "text/javascript" },
+    };
+    const char *dot = strrchr(path, '.');
+    if (dot)
+        for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+            if (!strcasecmp(dot + 1, map[i].ext)) return map[i].mime;
+    return "text/plain";
+}
+
+static nsurl *ns_get_resource_url(const char *path)
+{
+    char buf[256];
+    nsurl *url = NULL;
+    snprintf(buf, sizeof(buf), RES "%s", path);
+    netsurf_path_to_nsurl(buf, &url);
+    return url;
+}
+
+static struct gui_fetch_table fetch_table = { .filetype = ns_filetype, .get_resource_url = ns_get_resource_url };
+
+/* ---- the window --------------------------------------------------------------------------------------------- */
+
+struct gui_window {
+    struct browser_window *bw;
+    int sx, sy;                                  /* scroll offset of the page */
+    bool dirty;                                  /* the page area needs drawing again */
+    bool loading;
+};
+
+static struct gui_window *Gw;
+static unsigned MouseButtons;
+static int MouseX, MouseY;
+
+static int ContentW, ContentH;
+
+static void UpdateExtent(struct gui_window *gw)
+{
+    int w = 0, h = 0;
+    if (gw->bw && browser_window_get_extents(gw->bw, true, &w, &h) == NSERROR_OK) { ContentW = w; ContentH = h; }
+    int maxy = ContentH - vgui_page_h();
+    if (maxy < 0) maxy = 0;
+    if (gw->sy > maxy) gw->sy = maxy;
+    if (gw->sy < 0) gw->sy = 0;
+    int maxx = ContentW - vgui_page_w();
+    if (maxx < 0) maxx = 0;
+    if (gw->sx > maxx) gw->sx = maxx;
+    if (gw->sx < 0) gw->sx = 0;
+    vgui_set_scroll(gw->sy, ContentH);
+}
+
+static struct gui_window *gw_create(struct browser_window *bw, struct gui_window *existing, gui_window_create_flags flags)
+{
+    (void)existing; (void)flags;
+    if (Gw) return NULL;                         /* a single window for now: a link that wants a new window does nothing */
+    Gw = calloc(1, sizeof(*Gw));
+    if (!Gw) return NULL;
+    Gw->bw = bw;
+    Gw->dirty = true;
+    return Gw;
+}
+
+static void gw_destroy(struct gui_window *gw) { if (gw == Gw) Gw = NULL; free(gw); Quit = true; }
+static nserror gw_invalidate(struct gui_window *gw, const struct rect *r) { (void)r; gw->dirty = true; return NSERROR_OK; }
+static bool gw_get_scroll(struct gui_window *gw, int *sx, int *sy) { *sx = gw->sx; *sy = gw->sy; return true; }
+
+static nserror gw_set_scroll(struct gui_window *gw, const struct rect *r)
+{
+    gw->sx = r->x0; gw->sy = r->y0;
+    UpdateExtent(gw);
+    gw->dirty = true;
+    return NSERROR_OK;
+}
+
+static nserror gw_get_dimensions(struct gui_window *gw, int *w, int *h)
+{
+    (void)gw;
+    *w = vgui_page_w() - 10;                     /* room for the scroll bar */
+    *h = vgui_page_h();
+    return NSERROR_OK;
+}
+
+static nserror gw_event(struct gui_window *gw, enum gui_window_event ev)
+{
+    switch (ev) {
+    case GW_EVENT_START_THROBBER: gw->loading = true; break;
+    case GW_EVENT_STOP_THROBBER: gw->loading = false; break;
+    case GW_EVENT_UPDATE_EXTENT: UpdateExtent(gw); gw->dirty = true; break;
+    case GW_EVENT_NEW_CONTENT: gw->sx = gw->sy = 0; ContentW = ContentH = 0; gw->dirty = true; break;
+    default: break;
+    }
+    return NSERROR_OK;
+}
+
+static void gw_set_title(struct gui_window *gw, const char *title)
+{
+    (void)gw;
+    char buf[200];
+    snprintf(buf, sizeof(buf), "%s - NetSurf", title && title[0] ? title : "NetSurf");
+    vgui_set_title(buf);
+}
+
+static nserror gw_set_url(struct gui_window *gw, struct nsurl *url) { (void)gw; vgui_set_url(nsurl_access(url)); return NSERROR_OK; }
+static void gw_set_status(struct gui_window *gw, const char *text) { (void)gw; vgui_set_status(text); }
+static void gw_set_pointer(struct gui_window *gw, enum gui_pointer_shape shape) { (void)gw; (void)shape; }
+
+static struct gui_window_table window_table = {
+    .create = gw_create, .destroy = gw_destroy, .invalidate = gw_invalidate, .get_scroll = gw_get_scroll,
+    .set_scroll = gw_set_scroll, .get_dimensions = gw_get_dimensions, .event = gw_event, .set_title = gw_set_title,
+    .set_url = gw_set_url, .set_status = gw_set_status, .set_pointer = gw_set_pointer,
+};
+
+static void Redraw(struct gui_window *gw)
+{
+    int w = vgui_page_w(), h = vgui_page_h();
+    struct redraw_context ctx = { .interactive = true, .background_images = true, .plot = &plotters };
+    struct rect clip = { 0, 0, w, h };
+    vgui_clip(0, 0, w, h);
+    vgui_fill(0, 0, w, h, 0xFFFFFF, 255);
+    if (gw->bw) browser_window_redraw(gw->bw, -gw->sx, -gw->sy, &clip, &ctx);
+    gw->dirty = false;
+}
+
+/* ---- input ------------------------------------------------------------------------------------------------------- */
+
+static void Navigate(struct gui_window *gw, const char *text)
+{
+    char buf[600];
+    while (*text == ' ') text++;
+    if (!*text) return;
+    if (strstr(text, "://") || !strncmp(text, "about:", 6) || !strncmp(text, "file:", 5)) snprintf(buf, sizeof(buf), "%s", text);
+    else snprintf(buf, sizeof(buf), "http://%s", text);
+    nsurl *url;
+    if (nsurl_create(buf, &url) != NSERROR_OK) return;
+    browser_window_navigate(gw->bw, url, NULL, BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
+    nsurl_unref(url);
+}
+
+static void ScrollBy(struct gui_window *gw, int dy)
+{
+    gw->sy += dy;
+    UpdateExtent(gw);
+    gw->dirty = true;
+}
+
+static uint32_t NsKey(int code)
+{
+    switch (code) {
+    case VK_UP: return NS_KEY_UP;
+    case VK_DOWN: return NS_KEY_DOWN;
+    case VK_LEFT: return NS_KEY_LEFT;
+    case VK_RIGHT: return NS_KEY_RIGHT;
+    case VK_HOME: return NS_KEY_LINE_START;
+    case VK_END: return NS_KEY_LINE_END;
+    case VK_DELETE: return NS_KEY_DELETE_RIGHT;
+    case VK_PGUP: return NS_KEY_PAGE_UP;
+    case VK_PGDN: return NS_KEY_PAGE_DOWN;
+    case '\r': return NS_KEY_NL;
+    case '\b': return NS_KEY_DELETE_LEFT;
+    default: return (uint32_t)code;
+    }
+}
+
+static void HandleKey(struct gui_window *gw, const VEV *ev)
+{
+    if (browser_window_key_press(gw->bw, NsKey(ev->code))) { gw->dirty = true; return; }
+    int vh = vgui_page_h();
+    switch (ev->code) {                          /* not taken by a form field: scroll the page */
+    case VK_DOWN: ScrollBy(gw, 60); break;
+    case VK_UP: ScrollBy(gw, -60); break;
+    case VK_PGDN: case ' ': ScrollBy(gw, vh - 50); break;
+    case VK_PGUP: ScrollBy(gw, -(vh - 50)); break;
+    case VK_HOME: ScrollBy(gw, -1000000); break;
+    case VK_END: ScrollBy(gw, 1000000); break;
+    default: break;
+    }
+}
+
+static void HandleMouse(struct gui_window *gw, const VEV *ev)
+{
+    int cx = ev->x + gw->sx, cy = ev->y + gw->sy;
+    unsigned was = MouseButtons, now = ev->buttons;
+    MouseButtons = now;
+    MouseX = ev->x; MouseY = ev->y;
+    if (ev->wheel) {
+        if (!browser_window_scroll_at_point(gw->bw, cx, cy, 0, -ev->wheel * 60)) ScrollBy(gw, -ev->wheel * 72);
+        else { UpdateExtent(gw); gw->dirty = true; }
+        return;
+    }
+    browser_mouse_state st = 0;
+    if ((now & 1) && !(was & 1)) st |= BROWSER_MOUSE_PRESS_1;
+    else if (!(now & 1) && (was & 1)) st |= BROWSER_MOUSE_CLICK_1;
+    else if (now & 1) st |= BROWSER_MOUSE_HOLDING_1 | BROWSER_MOUSE_DRAG_ON;
+    if ((now & 2) && !(was & 2)) st |= BROWSER_MOUSE_PRESS_2;
+    else if (!(now & 2) && (was & 2)) st |= BROWSER_MOUSE_CLICK_2;
+    if (st & (BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_PRESS_2 | BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2)) browser_window_mouse_click(gw->bw, st, cx, cy);
+    else browser_window_mouse_track(gw->bw, st, cx, cy);
+    gw->dirty = true;
+}
+
+/* ---- startup ------------------------------------------------------------------------------------------------------ */
+
+static nserror set_defaults(struct nsoption_s *defaults)
+{
+    (void)defaults;
+    nsoption_setnull_charp(cookie_file, strdup("/tmp/netsurf-cookies"));
+    nsoption_setnull_charp(cookie_jar, strdup("/tmp/netsurf-cookies"));
+    return NSERROR_OK;
+}
+
+int main(int argc, char **argv)
+{
+    nserror err;
+    struct netsurf_table table = {
+        .misc = &misc_table, .window = &window_table, .fetch = &fetch_table, .bitmap = &bitmap_table, .layout = &layout_table,
+    };
+    setbuf(stderr, NULL);
+    if (vgui_open(980, 700, "NetSurf") != 0) { fprintf(stderr, "netsurf: cannot open a window\n"); return 1; }
+
+    if (netsurf_register(&table) != NSERROR_OK) { fprintf(stderr, "netsurf: table registration failed\n"); return 1; }
+    nslog_init(NULL, &argc, argv);
+    if (nsoption_init(set_defaults, &nsoptions, &nsoptions_default) != NSERROR_OK) { fprintf(stderr, "netsurf: options failed\n"); return 1; }
+    nsoption_set_bool(enable_javascript, false);
+    nsoption_set_int(max_fetchers, 4);
+    nsoption_set_int(max_fetchers_per_host, 4);
+    err = messages_add_from_file(RES "Messages");
+    if (err != NSERROR_OK) fprintf(stderr, "netsurf: no Messages file (%s)\n", RES "Messages");
+    err = netsurf_init(NULL);
+    if (err != NSERROR_OK) { fprintf(stderr, "netsurf: initialisation failed (%d)\n", (int)err); return 1; }
+    err = vfetch_register();
+    if (err != NSERROR_OK) fprintf(stderr, "netsurf: the http fetcher failed to register (%d)\n", (int)err);
+
+    const char *start = argc > 1 ? argv[1] : NETSURF_HOMEPAGE;
+    nsurl *url;
+    char buf[600];
+    if (strstr(start, "://") || !strncmp(start, "about:", 6)) snprintf(buf, sizeof(buf), "%s", start);
+    else if (start[0] == '/') snprintf(buf, sizeof(buf), "file://%s", start);
+    else snprintf(buf, sizeof(buf), "http://%s", start);
+    if (nsurl_create(buf, &url) != NSERROR_OK) { fprintf(stderr, "netsurf: bad address\n"); return 1; }
+    struct browser_window *bw;
+    err = browser_window_create(BW_CREATE_HISTORY, url, NULL, NULL, &bw);
+    nsurl_unref(url);
+    if (err != NSERROR_OK || !Gw) { fprintf(stderr, "netsurf: cannot open the first window (%d)\n", (int)err); return 1; }
+
+    unsigned last_chrome = 0;
+    while (!Quit) {
+        int next = sched_run();
+        VEV ev;
+        bool busy = vfetch_busy() || (Gw && Gw->loading);
+        unsigned wait = busy ? 5 : 150;
+        if (next >= 0 && (unsigned)next < wait) wait = (unsigned)next;
+        while (vgui_next(&ev, wait)) {
+            wait = 0;
+            struct gui_window *gw = Gw;
+            if (!gw) break;
+            switch (ev.type) {
+            case V_CLOSE: Quit = true; break;
+            case V_RESIZE: browser_window_set_dimensions(gw->bw, vgui_page_w() - 10, vgui_page_h()); UpdateExtent(gw); gw->dirty = true; break;
+            case V_KEY: HandleKey(gw, &ev); break;
+            case V_MOUSE: HandleMouse(gw, &ev); break;
+            case V_TOOLBAR:
+                if (ev.code == VT_GO) Navigate(gw, ev.url);
+                else if (ev.code == VT_BACK) browser_window_history_back(gw->bw, false);
+                else if (ev.code == VT_FORWARD) browser_window_history_forward(gw->bw, false);
+                else if (ev.code == VT_RELOAD) { if (busy) browser_window_stop(gw->bw); else browser_window_reload(gw->bw, true); }
+                else if (ev.code == VT_HOME) Navigate(gw, NETSURF_HOMEPAGE);
+                break;
+            }
+            if (Quit) break;
+        }
+        if (Quit || !Gw) break;
+        bool chrome_due = busy && vgui_ticks() - last_chrome > 80;
+        if (Gw->dirty || chrome_due) {
+            if (Gw->dirty) Redraw(Gw);
+            vgui_set_buttons(browser_window_history_back_available(Gw->bw), browser_window_history_forward_available(Gw->bw), busy);
+            vgui_draw_chrome();
+            vgui_present_all();
+            last_chrome = vgui_ticks();
+        }
+    }
+    browser_window_destroy(bw);
+    netsurf_exit();
+    vgui_close();
+    return 0;
+}

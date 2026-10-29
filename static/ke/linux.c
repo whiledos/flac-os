@@ -310,7 +310,7 @@ enum {
     LX_FTRUNCATE = 77, LX_GETCWD = 79, LX_CHDIR = 80, LX_RENAME = 82, LX_MKDIR = 83, LX_RMDIR = 84, LX_UNLINK = 87,
     LX_READLINK = 89, LX_CHMOD = 90, LX_FCHMOD = 91, LX_CHOWN = 92, LX_FCHOWN = 93, LX_UMASK = 95,
     LX_GETTIMEOFDAY = 96, LX_GETUID = 102, LX_GETGID = 104, LX_GETEUID = 107, LX_GETEGID = 108, LX_GETPPID = 110,
-    LX_SIGALTSTACK = 131, LX_ARCH_PRCTL = 158, LX_GETTID = 186, LX_TIME = 201, LX_FUTEX = 202,
+    LX_SIGALTSTACK = 131, LX_ARCH_PRCTL = 158, LX_GETTID = 186, LX_TIME = 201, LX_FUTEX = 202, LX_SCHED_GETAFFINITY = 204,
     LX_GETDENTS64 = 217, LX_SET_TID_ADDRESS = 218, LX_CLOCK_GETTIME = 228, LX_EXIT_GROUP = 231,
     LX_OPENAT = 257, LX_MKDIRAT = 258, LX_NEWFSTATAT = 262, LX_UNLINKAT = 263, LX_RENAMEAT = 264,
     LX_READLINKAT = 267, LX_FCHMODAT = 268, LX_FACCESSAT = 269, LX_SET_ROBUST_LIST = 273, LX_DUP3 = 292,
@@ -1277,6 +1277,12 @@ int64_t LinuxSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_
     case LX_RT_SIGACTION: case LX_RT_SIGPROCMASK: case LX_SIGALTSTACK: case LX_SET_ROBUST_LIST: case LX_FUTEX:
         return 0;                                                 /* no signals or threads yet */
 
+    case LX_SCHED_GETAFFINITY: {                                 /* one CPU */
+        if (a2 < 8) return LERR(L_EINVAL);
+        uint64_t mask = 1;
+        return VmCopyToUser(p, a3, &mask, 8) ? 8 : LERR(L_EFAULT);
+    }
+
     case LX_SCHED_YIELD:
         KeYield();
         return 0;
@@ -1343,6 +1349,7 @@ int64_t LinuxSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_
         KeExitThread((int)(a1 & 0xFF));
 
     default: {
+        if (num >= 1000 && num < 1128) return VividSyscall(p, num - 1000, a1, a2, a3, a4, a5, a6);     /* the Vivid SDK from a Linux program */
         static uint32_t seen[16];                                 /* log each unknown number once */
         if (num < 512) {
             uint32_t bit = 1u << (num & 31);
