@@ -9,7 +9,8 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
   network stack (e1000, ARP, IPv4, ICMP, UDP, DNS, DHCP, TCP, sockets), TLS 1.2 client, zsh-like shell.
 - **Graphics:** Bochs VGA and virtio-gpu; a desktop compositor and window manager with a floating top bar, dock, animations,
   wallpaper blur and a lock screen.
-- **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, no CSS/JS/images), monitor, installer.
+- **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, CSS subset, PNG/JPEG/GIF, no JS), monitor, installer.
+- **Linux programs:** static x86-64 ELF and static-PIE binaries run through a Linux syscall layer (files, fork/execve/wait4, pipes, tty).
 - **Installer:** GPT partitioning, FAT32 format, system copy, user account, language, hostname.
 
 ## Requirements
@@ -54,15 +55,15 @@ python tools/dtest.py ...                desktop test: mouse, keys, screenshot (
 ## Known limitations
 
 - HTTPS certificates are not verified; random numbers come from a weak source (TSC).
-- The browser has no CSS, JavaScript or images.
+- The browser has no JavaScript; CSS is a subset (no float/flex/grid); JPEG must be baseline.
 - The home directory is always `/home/admin`.
 - Under VMware video goes through firmware GOP (no resolution change in Settings).
 - `static/include/con.h` has a Windows-reserved name (`CON`); it may fail to check out on Windows.
 
 ## Roadmap
 
-- Run Linux applications (ELF and Linux syscall compatibility, static binaries first).
-- Images and CSS in the browser, certificate checks, sound, per-user home directories.
+- Dynamic linking and threads for Linux programs.
+- Certificate checks, sound, per-user home directories.
 
 ## Licenses of third-party assets
 

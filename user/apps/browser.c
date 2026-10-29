@@ -1,8 +1,11 @@
-/* browser - a small web browser for Vivid: address bar, history, HTTP/1.1 (redirects, chunked bodies),
- * and a renderer for a useful subset of HTML (headings, paragraphs, lists, links, pre/code, rules).
- * No scripts, no images, no TLS yet: https:// addresses show an explanatory page. */
+/* browser - a small web browser for Vivid: address bar, history, HTTP/1.1 and HTTPS (redirects, chunked bodies),
+ * a renderer for a useful subset of HTML, a CSS subset (css.h: colours, fonts, alignment, indents, backgrounds,
+ * display:none) and PNG / JPEG / GIF images (img.c). No scripts. Style sheets and images are fetched after the
+ * page itself, one at a time, and the page is laid out again as they arrive. */
 #include "gui.h"
 #include "tls.h"
+#include "img.h"
+#include "css.h"
 
 #define TOP_H     48
 #define STATUS_H  24
@@ -14,15 +17,19 @@
 
 /* ---- document model ----------------------------------------------------------------------------- */
 
-enum { K_WORD, K_BREAK, K_HR, K_BULLET };
-enum { S_BOLD = 1, S_MONO = 2, S_LINK = 4 };
+enum { K_WORD, K_BREAK, K_HR, K_BULLET, K_IMG, K_BGBEG, K_BGEND };
+enum { S_BOLD = 1, S_MONO = 2, S_LINK = 4, S_NOUL = 8 };
 
 typedef struct ITEM {
     uint8_t  kind, style, level;      /* level: heading size for words, break strength for K_BREAK */
     uint8_t  space;                   /* whitespace before this word in the source */
     int16_t  indent;                  /* pixels */
     int16_t  link;                    /* index into LinkOff, -1 if none */
-    uint32_t off;                     /* text in Pool */
+    uint32_t off;                     /* text in Pool (K_IMG: alt text, 0xFFFFFFFF if none) */
+    uint32_t color;                   /* 0xFFRRGGBB from CSS, 0 = default (K_BGBEG: the background) */
+    uint8_t  align, fs;               /* text-align 0/1/2; font size class 0 normal 1 small 2 large 3 x-large */
+    int16_t  img;                     /* K_IMG: index into Pics, -1 if none */
+    uint16_t iw, ih;                  /* K_IMG: width / height attributes */
 } ITEM;
 
 typedef struct BOX { int x, y, w, h, item; } BOX;
@@ -36,6 +43,57 @@ static int NLinks;
 static BOX *Boxes;
 static int NBoxes, DocH;
 static char Title[128];
+
+/* ---- style stack, style sheets, pictures ------------------------------------------------------------- */
+
+#define MAX_EL         64
+#define MAX_CSS_LINKS  4
+#define MAX_PICS       48
+#define PIC_BUDGET     (40u << 20)
+#define PIC_MAX_W      1100
+
+static CEL El[MAX_EL];
+static int ElTop, HideEl = -1;                       /* HideEl: index of the element hidden by CSS, -1 if none */
+static CSTYLE StRoot;
+static uint32_t PageBg;                              /* body background (0 = theme) */
+
+static char CssLinkUrl[MAX_CSS_LINKS][MAX_URL];
+static uint8_t CssLinkState[MAX_CSS_LINKS];          /* 0 pending, 1 loading, 2 done, 3 failed */
+static int NCssLinks;
+static bool CssDirty;                                /* a sheet arrived: lay the page out again */
+
+typedef struct PIC { char url[MAX_URL]; uint8_t state; bool used, alpha; IMG img; } PIC;   /* state as for sheets */
+static PIC *Pics;
+static int NPics;
+static size_t PicBytes;
+
+typedef struct RECTB { int x, y, w, h; uint32_t color; } RECTB;
+static RECTB Rects[256];
+static int NRects;
+
+static char *PageHtml;                               /* the page source, kept to lay out again once style sheets are in */
+static int PageHtmlLen;
+
+static bool Resolve(const char *base, const char *href, char *out, size_t cap);
+static int ParseIntSafe(const char *s)
+{
+    int v = 0;
+    while (*s == ' ') s++;
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s++ - '0'); if (v > 100000) break; }
+    return v;
+}
+static const CSTYLE *CurStyle(void) { return ElTop ? &El[ElTop - 1].st : &StRoot; }
+
+static int PicAdd(const char *url)
+{
+    for (int i = 0; i < NPics; i++) if (!strcmp(Pics[i].url, url)) { Pics[i].used = true; return i; }
+    if (NPics >= MAX_PICS) return -1;
+    PIC *p = &Pics[NPics];
+    memset(p, 0, sizeof(*p));
+    strlcpy(p->url, url, sizeof(p->url));
+    p->used = true;
+    return NPics++;
+}
 
 /* ---- parser state ------------------------------------------------------------------------------- */
 
@@ -64,7 +122,9 @@ static ITEM *AddItem(int kind)
     memset(it, 0, sizeof(*it));
     it->kind = (uint8_t)kind;
     it->link = -1;
+    it->img = -1;
     it->indent = (int16_t)Indent;
+    it->align = CurStyle()->align;
     return it;
 }
 
@@ -74,8 +134,12 @@ static void FlushWord(void)
     ITEM *it = AddItem(K_WORD);
     char *p = it ? PoolAdd(Word, WordLen) : 0;
     if (it && p) {
+        const CSTYLE *cs = CurStyle();
         it->off = (uint32_t)(p - Pool);
-        it->style = (uint8_t)((Bold || Head >= 3 ? S_BOLD : 0) | (Mono || Pre ? S_MONO : 0) | (LinkCur >= 0 ? S_LINK : 0));
+        it->style = (uint8_t)((Bold || Head >= 3 || cs->bold > 0 ? S_BOLD : 0) | (Mono || Pre || cs->mono > 0 ? S_MONO : 0) |
+                              (LinkCur >= 0 ? S_LINK : 0) | (cs->underline == 0 ? S_NOUL : 0));
+        it->color = cs->color;
+        it->fs = cs->fs;
         it->level = (uint8_t)Head;
         it->link = (int16_t)LinkCur;
         it->space = (uint8_t)PendingSpace;
@@ -153,7 +217,7 @@ static bool PrefixCase(const char *s, int n, const char *lit)
 /* Feeds raw text (outside tags). Entities are decoded, white space collapsed unless inside <pre>. */
 static void Text(const char *s, int n)
 {
-    if (SkipDepth || HideDepth) return;
+    if (SkipDepth || HideDepth || HideEl >= 0) return;
     for (int i = 0; i < n; i++) {
         char c = s[i];
         uint32_t cp = (uint8_t)c;
@@ -251,6 +315,72 @@ static bool AttrHidden(const char *a, int n)
     return false;
 }
 
+static void PopEl(void)
+{
+    if (!ElTop) return;
+    CEL *e = &El[--ElTop];
+    if (HideEl == ElTop) HideEl = -1;
+    if (e->indent_added) { Indent -= e->indent_added; if (Indent < 0) Indent = 0; }
+    if (e->bg_open) { AddBreak(0, false); AddItem(K_BGEND); }
+}
+
+static void StylePop(const char *name)
+{
+    for (int k = ElTop - 1; k >= 0 && k >= ElTop - 12; k--)
+        if (!strcmp(El[k].tag, name)) { while (ElTop > k) PopEl(); return; }
+}
+
+/* Opens an element: computes its style (presentational attributes, rules, style="") and applies its effects. */
+static void StylePush(const char *name, const char *attrs, int alen)
+{
+    if (NameIs(name, "p li dt dd tr td th option")) {            /* an unclosed sibling of the same kind ends here */
+        for (int k = 0; k < 3 && k < ElTop; k++)
+            if (!strcmp(El[ElTop - 1 - k].tag, name)) { int target = ElTop - 1 - k; while (ElTop > target) PopEl(); break; }
+    }
+    if (ElTop >= MAX_EL) return;
+    CEL *e = &El[ElTop];
+    memset(e, 0, sizeof(*e));
+    strlcpy(e->tag, name, sizeof(e->tag));
+    char v[400];
+    if (Attr(attrs, alen, "id", v, sizeof(v))) strlcpy(e->id, v, sizeof(e->id));
+    if (Attr(attrs, alen, "class", v, sizeof(v))) {
+        for (char *c = v; *c && e->ncls < CSS_MAX_ELCLS; ) {
+            while (*c == ' ') c++;
+            if (!*c) break;
+            char *s = c;
+            while (*c && *c != ' ') c++;
+            if (*c) *c++ = 0;
+            strlcpy(e->cls[e->ncls++], s, sizeof(e->cls[0]));
+        }
+    }
+    CSTYLE *st = &e->st;
+    *st = *CurStyle();
+    st->bg = 0; st->ml = st->pl = 0; st->hidden = false;
+
+    uint32_t col;
+    if (!strcmp(name, "center")) st->align = 1;
+    if (Attr(attrs, alen, "align", v, sizeof(v))) st->align = (uint8_t)(!strcmp(v, "center") ? 1 : !strcmp(v, "right") ? 2 : 0);
+    if (Attr(attrs, alen, "bgcolor", v, sizeof(v)) && CssColor(v, (int)strlen(v), &col)) st->bg = col;
+    if ((!strcmp(name, "font") && Attr(attrs, alen, "color", v, sizeof(v))) || (!strcmp(name, "body") && Attr(attrs, alen, "text", v, sizeof(v))))
+        if (CssColor(v, (int)strlen(v), &col)) st->color = col;
+
+    ElTop++;
+    CssCompute(st, El, ElTop - 1);
+    if (Attr(attrs, alen, "style", v, sizeof(v))) {
+        CDECL d[CSS_MAX_DECLS];
+        CssApply(st, d, CssParseDecls(v, (int)strlen(v), d, CSS_MAX_DECLS, 0));
+    }
+
+    if (HideEl >= 0 || HideDepth) return;                        /* inside something hidden: keep the stack, skip the effects */
+    if (st->hidden) { HideEl = ElTop - 1; return; }
+    int indent = st->ml + st->pl;
+    if (indent) { e->indent_added = (int16_t)indent; Indent += indent; }
+    if (st->bg) {
+        if (!strcmp(name, "body") || !strcmp(name, "html")) PageBg = st->bg;
+        else { AddBreak(0, false); ITEM *b = AddItem(K_BGBEG); if (b) { b->color = st->bg; b->indent = (int16_t)(Indent - st->pl); e->bg_open = true; } }
+    }
+}
+
 static void Tag(const char *name, bool closing, const char *attrs, int alen)
 {
     FlushWord();                                  /* a tag ends the current word: styles apply per word */
@@ -261,6 +391,9 @@ static void Tag(const char *name, bool closing, const char *attrs, int alen)
     }
     if (SkipDepth) return;
 
+    if (closing) StylePop(name);
+    else if (!NameIs(name, "br hr img input meta link area base col embed source track wbr param")) StylePush(name, attrs, alen);
+
     /* track nesting so that hidden elements can be skipped; tags that may be left unclosed do not count */
     if (!NameIs(name, "br hr img input meta link area base col embed source track wbr param p li dt dd tr td th option body html head thead tbody tfoot")) {
         if (closing) { if (HideDepth && Depth == HideDepth) HideDepth = 0; if (Depth > 0) Depth--; }
@@ -268,7 +401,7 @@ static void Tag(const char *name, bool closing, const char *attrs, int alen)
     } else if (!closing && !HideDepth && AttrHidden(attrs, alen) && !NameIs(name, "body html head")) {
         return;                                         /* a hidden void or optional-close element: just drop it */
     }
-    if (HideDepth) return;
+    if (HideDepth || HideEl >= 0) return;
 
     if (!strcmp(name, "title")) { InTitle = !closing; if (!closing) Title[0] = 0; return; }
     if (!strcmp(name, "br")) { AddBreak(2, true); return; }
@@ -331,14 +464,49 @@ static void Tag(const char *name, bool closing, const char *attrs, int alen)
         }
         return;
     }
+    if (!strcmp(name, "link") && !closing) {
+        char rel[48], href[MAX_URL], media[24];
+        if (NCssLinks < MAX_CSS_LINKS && Attr(attrs, alen, "rel", rel, sizeof(rel)) && CssHas(rel, (int)strlen(rel), "stylesheet") &&
+            Attr(attrs, alen, "href", href, sizeof(href)) && !(Attr(attrs, alen, "media", media, sizeof(media)) && CssHas(media, (int)strlen(media), "print"))) {
+            char full[MAX_URL];
+            if (Resolve(BaseUrl, href, full, sizeof(full))) {
+                bool known = false;
+                for (int i = 0; i < NCssLinks; i++) if (!strcmp(CssLinkUrl[i], full)) known = true;
+                if (!known) { strlcpy(CssLinkUrl[NCssLinks], full, MAX_URL); CssLinkState[NCssLinks++] = 0; }
+            }
+        }
+        return;
+    }
     if (!strcmp(name, "img") && !closing) {
-        char alt[96];
-        if (Attr(attrs, alen, "alt", alt, sizeof(alt)) && alt[0]) {
-            FlushWord();
-            WordPut('[');
-            Text(alt, (int)strlen(alt));
-            WordPut(']');
-            FlushWord();
+        char src[MAX_URL], alt[96], dim[16];
+        int iw = 0, ih = 0;
+        if (Attr(attrs, alen, "width", dim, sizeof(dim))) iw = ParseIntSafe(dim);
+        if (Attr(attrs, alen, "height", dim, sizeof(dim))) ih = ParseIntSafe(dim);
+        if ((iw > 0 && iw <= 2) || (ih > 0 && ih <= 2)) return;           /* tracking pixels and spacers */
+        bool has_alt = Attr(attrs, alen, "alt", alt, sizeof(alt)) && alt[0];
+        int pi = -1;
+        if (Attr(attrs, alen, "src", src, sizeof(src)) && src[0]) {
+            char full[MAX_URL];
+            if (Resolve(BaseUrl, src, full, sizeof(full)) && (!strncmp(full, "http://", 7) || !strncmp(full, "https://", 8))) pi = PicAdd(full);
+        }
+        if (pi < 0 && !has_alt) return;
+        FlushWord();
+        ITEM *it = AddItem(K_IMG);
+        if (it) {
+            it->img = (int16_t)pi;
+            it->iw = (uint16_t)(iw > 4000 ? 4000 : iw);
+            it->ih = (uint16_t)(ih > 4000 ? 4000 : ih);
+            it->off = 0xFFFFFFFFu;
+            if (has_alt) {
+                char label[104];
+                RtlFormat(label, sizeof(label), "[%s]", alt);
+                char *p = PoolAdd(label, (int)strlen(label));
+                if (p) it->off = (uint32_t)(p - Pool);
+            }
+            it->link = (int16_t)LinkCur;
+            it->style = (uint8_t)(LinkCur >= 0 ? S_LINK : 0);
+            it->space = (uint8_t)PendingSpace;
+            PendingSpace = 0;
         }
         return;
     }
@@ -346,14 +514,20 @@ static void Tag(const char *name, bool closing, const char *attrs, int alen)
 
 static void ParseReset(void)
 {
-    NItems = 0; PoolLen = 0; NLinks = 0; NBoxes = 0; DocH = 0;
+    NItems = 0; PoolLen = 0; NLinks = 0; NBoxes = 0; DocH = 0; NRects = 0;
     Bold = Mono = Pre = Head = Indent = ListDepth = SkipDepth = InTitle = Depth = HideDepth = 0;
     LinkCur = -1; PendingSpace = 0; WordLen = 0;
     Title[0] = 0;
+    ElTop = 0; HideEl = -1; PageBg = 0;
+    memset(&StRoot, 0, sizeof(StRoot));
+    StRoot.bold = StRoot.mono = StRoot.underline = -1;
+    CssN = CssExtN; CssSorted = 0;                      /* keep the external sheets, drop the page's own <style> rules */
+    for (int i = 0; i < NPics; i++) Pics[i].used = false;
 }
 
 static void ParseHtml(const char *h, int n)
 {
+    if (n >= 3 && (uint8_t)h[0] == 0xEF && (uint8_t)h[1] == 0xBB && (uint8_t)h[2] == 0xBF) { h += 3; n -= 3; }   /* UTF-8 byte order mark */
     ParseReset();
     int i = 0;
     while (i < n && NItems < MAX_ITEMS - 4) {
@@ -394,10 +568,15 @@ static void ParseHtml(const char *h, int n)
         if (!closing && SkipDepth && NameIs(name, "script style")) {   /* raw text elements: jump to the end tag */
             char endtag[16];
             RtlFormat(endtag, sizeof(endtag), "</%s", name);
+            int body_start = i;
             while (i < n && !PrefixCase(h + i, n - i, endtag)) i++;
+            if (!strcmp(name, "style") && !HideDepth && HideEl < 0) CssParse(h + body_start, i - body_start);
         }
     }
     FlushWord();
+    while (ElTop) PopEl();
+    FlushWord();
+    if (!PageBg && CssN) PageBg = 0xFFFFFFFFu;                    /* styled pages assume the browser default: black on white */
 }
 
 /* ---- layout -------------------------------------------------------------------------------------- */
@@ -406,6 +585,7 @@ static GUI_WINDOW *Win;
 
 static FONT *ItemFont(const ITEM *it)
 {
+    if (it->fs) return gfx_font(it->fs == 1 ? FONT_UI_S : it->fs == 2 ? FONT_UI_H : FONT_UI_XL);
     if (it->level == 1) return gfx_font(FONT_UI_XL);
     if (it->level == 2) return gfx_font(FONT_UI_H);
     if (it->style & S_BOLD) return gfx_font(FONT_UI_B);
@@ -423,14 +603,16 @@ static int PageWidth(void)
     return w < 120 ? 120 : w;
 }
 
-static int LineStart, LineY, LineH;
+static int LineStart, LineY, LineH, LineRight, LineAlign, LayoutW;
 static bool LineHas;
 static int CurX;
 
 static void FinishLine(void)
 {
     if (!LineHas) return;
-    for (int b = LineStart; b < NBoxes; b++) Boxes[b].y = LineY + LineH - Boxes[b].h;
+    int shift = LineAlign == 1 ? (LayoutW - LineRight) / 2 : LineAlign == 2 ? LayoutW - LineRight : 0;
+    if (shift < 0) shift = 0;
+    for (int b = LineStart; b < NBoxes; b++) { Boxes[b].y = LineY + LineH - Boxes[b].h; Boxes[b].x += shift; }
     LineY += LineH;
     LineStart = NBoxes;
     LineH = 0;
@@ -443,14 +625,50 @@ static void AddBox(int x, int w, int h, int item)
     BOX *b = &Boxes[NBoxes++];
     b->x = x; b->w = w; b->h = h; b->item = item; b->y = 0;
     if (h > LineH) LineH = h;
+    if (!LineHas) { LineAlign = Items[item].align; LineRight = 0; }
+    if (x + w > LineRight) LineRight = x + w;
     LineHas = true;
+}
+
+/* Size at which a picture item is shown; false if it takes no room (not loaded, no alt text, no size). */
+static bool ImageSize(const ITEM *it, int W, int *pw, int *ph, bool *loaded)
+{
+    const PIC *pc = it->img >= 0 ? &Pics[it->img] : 0;
+    int w, h;
+    *loaded = false;
+    if (pc && pc->state == 2 && pc->img.w > 0 && pc->img.h > 0) {
+        w = pc->img.w; h = pc->img.h;
+        if (it->iw && it->ih) { w = it->iw; h = it->ih; }
+        else if (it->iw) { h = h * it->iw / w; w = it->iw; }
+        else if (it->ih) { w = w * it->ih / h; h = it->ih; }
+        int maxw = W - it->indent;
+        if (maxw < 40) maxw = 40;
+        if (w > maxw) { h = h * maxw / w; w = maxw; }
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        *loaded = true;
+    } else if (it->iw && it->ih) {
+        w = it->iw; h = it->ih;
+        int maxw = W - it->indent;
+        if (maxw < 40) maxw = 40;
+        if (w > maxw) { h = h * maxw / w; w = maxw; }
+    } else if (it->off != 0xFFFFFFFFu) {
+        FONT *f = gfx_font(FONT_UI);
+        w = gfx_text_wf(f, Pool + it->off);
+        h = font_height(f) + 6;
+    } else return false;
+    *pw = w; *ph = h;
+    return true;
 }
 
 static void Relayout(void)
 {
-    NBoxes = 0;
-    LineStart = 0; LineY = 0; LineH = 0; LineHas = false; CurX = 0;
+    NBoxes = 0; NRects = 0;
+    LineStart = 0; LineY = 0; LineH = 0; LineHas = false; CurX = 0; LineRight = 0; LineAlign = 0;
     int W = PageWidth();
+    LayoutW = W;
+    int rect_y[8], rect_x[8], rect_top = 0;
+    uint32_t rect_c[8];
     FONT *f0 = gfx_font(FONT_UI);
     bool line_text = false;
     for (int i = 0; i < NItems; i++) {
@@ -462,6 +680,31 @@ static void Relayout(void)
             if (it->level == 1) LineY += 10;
             CurX = 0; line_text = false;
             break;
+        case K_BGBEG:
+            FinishLine();
+            if (rect_top < 8) { rect_y[rect_top] = LineY; rect_x[rect_top] = it->indent; rect_c[rect_top] = it->color; rect_top++; }
+            break;
+        case K_BGEND:
+            FinishLine();
+            if (rect_top > 0) {
+                rect_top--;
+                if (LineY > rect_y[rect_top] && NRects < 256)
+                    Rects[NRects++] = (RECTB){ rect_x[rect_top], rect_y[rect_top] - 3, W - rect_x[rect_top], LineY - rect_y[rect_top] + 6, rect_c[rect_top] };
+            }
+            break;
+        case K_IMG: {
+            int w, h;
+            bool loaded;
+            if (!ImageSize(it, W, &w, &h, &loaded)) break;
+            FONT *fs0 = gfx_font(FONT_UI);
+            int sp = (it->space && line_text) ? gfx_text_wf(fs0, " ") : 0;
+            if (!line_text) CurX = it->indent;
+            else if (CurX + sp + w > W && LineHas) { FinishLine(); sp = 0; CurX = it->indent; }
+            AddBox(CurX + sp, w, h, i);
+            CurX += sp + w;
+            line_text = true;
+            break;
+        }
         case K_HR:
             FinishLine();
             LineY += 8;
@@ -497,6 +740,10 @@ static void Relayout(void)
         }
     }
     FinishLine();
+    while (rect_top > 0 && NRects < 256) {                        /* background boxes left open at the end */
+        rect_top--;
+        if (LineY > rect_y[rect_top]) Rects[NRects++] = (RECTB){ rect_x[rect_top], rect_y[rect_top] - 3, W - rect_x[rect_top], LineY - rect_y[rect_top] + 6, rect_c[rect_top] };
+    }
     DocH = LineY + 8;
 }
 
@@ -638,8 +885,9 @@ static const char *HomeHtml =
     "<h1>Welcome to Vivid</h1>"
     "<p>This is the Vivid web browser. It speaks HTTP and HTTPS (TLS 1.2, X25519 + AES-GCM) over the e1000 "
     "network stack of the <b>static</b> kernel and renders a useful subset of HTML: headings, paragraphs, "
-    "lists, links, preformatted text. There is no JavaScript and no image decoding. HTTPS connections are "
-    "encrypted but the server certificate is <b>not verified</b>.</p>"
+    "lists, links, preformatted text, a CSS subset (colours, fonts, alignment, backgrounds) and PNG, JPEG "
+    "and GIF pictures. There is no JavaScript. HTTPS connections are encrypted but the server certificate is "
+    "<b>not verified</b>.</p>"
     "<h2>Pages to try</h2>"
     "<ul>"
     "<li><a href=\"http://example.com/\">example.com</a> - the classic example page</li>"
@@ -658,6 +906,11 @@ static const char *HomeHtml =
 
 static void ShowHtml(const char *html, int n)
 {
+    if (html != PageHtml) {
+        char *copy = realloc(PageHtml, (size_t)n + 1);
+        if (copy) { memcpy(copy, html, (size_t)n); copy[n] = 0; PageHtml = copy; PageHtmlLen = n; }
+        else PageHtmlLen = 0;
+    }
     ParseHtml(html, n);
     Relayout();
     Scroll = Target = 0;
@@ -697,8 +950,11 @@ static void ShowError(const char *head, const char *detail, const char *url)
 
 /* ---- network ------------------------------------------------------------------------------------- */
 
+enum { JOB_NONE, JOB_PAGE, JOB_CSS, JOB_IMG };
+static int JobKind = JOB_NONE, JobIdx;
+
 static int Sock = -1;
-static TLS *Tls;                    /* set while an https:// page is being fetched */
+static TLS *Tls;                    /* set while an https:// resource is being fetched */
 static uint8_t *Buf;
 static size_t BufLen, BufCap;
 static int HdrEnd;                 /* offset of the body, 0 until the headers are complete */
@@ -713,10 +969,22 @@ static void CloseSock(void)
     Sock = -1;
 }
 
+/* Stops everything: the running transfer and the queued style sheets and pictures. */
 static void AbortLoad(void)
 {
     CloseSock();
+    JobKind = JOB_NONE;
+    for (int i = 0; i < NCssLinks; i++) if (CssLinkState[i] <= 1) CssLinkState[i] = 3;
+    for (int i = 0; i < NPics; i++) if (Pics[i].state <= 1) Pics[i].state = 3;
+    CssDirty = false;
     Loading = false;
+}
+
+static void SubresReset(void)
+{
+    for (int i = 0; i < NPics; i++) img_free(&Pics[i].img);
+    NPics = 0; PicBytes = 0; NCssLinks = 0;
+    CssN = CssExtN = 0; CssSorted = 0; CssDirty = false;
 }
 
 static int FindHeaderEnd(void)
@@ -756,12 +1024,102 @@ static int ParseInt(const char *s)
 }
 
 static void StartLoad(const char *url);
+static void BeginFetch(const char *url);
+static void NextJob(void);
+static void Relayout(void);
+
+/* A transfer ended (or failed): the next queued style sheet or picture starts, or the page is done. */
+static void JobDone(void)
+{
+    CloseSock();
+    JobKind = JOB_NONE;
+    NextJob();
+}
+
+/* An error: for the page it becomes an error page, for a style sheet or picture the resource is just skipped. */
+static void FetchFail(const char *head, const char *detail, const char *url)
+{
+    CloseSock();
+    if (JobKind == JOB_PAGE) { JobKind = JOB_NONE; ShowError(head, detail, url); return; }
+    if (JobKind == JOB_CSS) CssLinkState[JobIdx] = 3;
+    else if (JobKind == JOB_IMG) Pics[JobIdx].state = 3;
+    JobDone();
+}
+
+static void Refetch(const char *url)
+{
+    if (JobKind == JOB_PAGE) StartLoad(url);
+    else BeginFetch(url);
+}
+
+static void RebuildPage(void)
+{
+    if (!PageHtml || !PageHtmlLen) return;
+    int keep = Target;
+    ParseHtml(PageHtml, PageHtmlLen);
+    Relayout();
+    Target = keep;
+    ClampScroll();
+    Scroll = Target;
+    SetTitle();
+}
+
+/* A picture arrived: decode it (shrinking very wide ones) and lay the page out again. */
+static void PictureLoaded(int idx, const uint8_t *data, size_t n, int status)
+{
+    PIC *pc = &Pics[idx];
+    IMG im;
+    pc->state = 3;
+    if (status >= 200 && status < 300 && PicBytes < PIC_BUDGET && img_decode(data, n, &im)) {
+        if (im.w > PIC_MAX_W) {
+            IMG sm;
+            if (img_scale_down(&im, PIC_MAX_W, im.h * PIC_MAX_W / im.w, &sm)) { img_free(&im); im = sm; }
+        }
+        pc->alpha = false;
+        for (size_t i = 0; i < (size_t)im.w * (size_t)im.h; i++) if ((im.px[i] >> 24) != 255) { pc->alpha = true; break; }
+        pc->img = im;
+        pc->state = 2;
+        PicBytes += (size_t)im.w * (size_t)im.h * 4;
+        int keep = Target;
+        Relayout();
+        Target = keep;
+        ClampScroll();
+    }
+}
+
+static void StartJob(int kind, int idx, const char *url)
+{
+    JobKind = kind;
+    JobIdx = idx;
+    Redirects = 0;
+    BeginFetch(url);
+}
+
+static void NextJob(void)
+{
+    for (int i = 0; i < NCssLinks; i++)
+        if (CssLinkState[i] == 0) { CssLinkState[i] = 1; SetStatus("Loading style sheet %d of %d...", i + 1, NCssLinks); StartJob(JOB_CSS, i, CssLinkUrl[i]); return; }
+    if (CssDirty) { CssDirty = false; RebuildPage(); }
+    for (int i = 0; i < NPics; i++)
+        if (Pics[i].used && Pics[i].state == 0) {
+            int total = 0, done = 0;
+            for (int k = 0; k < NPics; k++) if (Pics[k].used) { total++; if (Pics[k].state >= 2) done++; }
+            Pics[i].state = 1;
+            SetStatus("Loading images... %d of %d", done + 1, total);
+            StartJob(JOB_IMG, i, Pics[i].url);
+            return;
+        }
+    Loading = false;
+    int imgs = 0;
+    for (int k = 0; k < NPics; k++) if (Pics[k].state == 2) imgs++;
+    if (NPics || NCssLinks) SetStatus("Done  -  %d image(s), %d style sheet(s)", imgs, NCssLinks);
+}
 
 static void Finish(void)
 {
     CloseSock();
     if (!HdrEnd) HdrEnd = FindHeaderEnd();
-    if (!HdrEnd) { ShowError("Invalid response", "The server did not send a valid HTTP response.", Cur); return; }
+    if (!HdrEnd) { FetchFail("Invalid response", "The server did not send a valid HTTP response.", Cur); return; }
 
     int status = 0;
     if (BufLen > 12 && !strncmp((char *)Buf, "HTTP/", 5)) status = ParseInt((char *)Buf + 9);
@@ -769,12 +1127,15 @@ static void Finish(void)
     char val[MAX_URL];
     if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && HeaderGet("location:", val, sizeof(val))) {
         char next[MAX_URL];
-        if (Redirects++ < 6 && Resolve(Cur, val, next, sizeof(next))) {
-            if (HistPos >= 0) strlcpy(History[HistPos].url, next, sizeof(History[0].url));
-            StartLoad(next);
+        const char *base = JobKind == JOB_PAGE ? Cur : JobKind == JOB_CSS ? CssLinkUrl[JobIdx] : Pics[JobIdx].url;
+        if (Redirects++ < 6 && Resolve(base, val, next, sizeof(next))) {
+            if (JobKind == JOB_PAGE && HistPos >= 0) strlcpy(History[HistPos].url, next, sizeof(History[0].url));
+            else if (JobKind == JOB_CSS) strlcpy(CssLinkUrl[JobIdx], next, MAX_URL);
+            else if (JobKind == JOB_IMG) strlcpy(Pics[JobIdx].url, next, MAX_URL);
+            Refetch(next);
             return;
         }
-        ShowError("Too many redirects", "The page keeps redirecting.", Cur);
+        FetchFail("Too many redirects", "The page keeps redirecting.", Cur);
         return;
     }
 
@@ -804,6 +1165,19 @@ static void Finish(void)
         blen = o;
     }
 
+    if (JobKind == JOB_CSS) {                                      /* an external style sheet: its rules go before the page's own */
+        if (status >= 200 && status < 300) {
+            CssN = CssExtN;
+            CssParse((const char *)body, (int)blen);
+            CssExtN = CssN;
+            CssLinkState[JobIdx] = 2;
+            CssDirty = true;
+        } else CssLinkState[JobIdx] = 3;
+        JobDone();
+        return;
+    }
+    if (JobKind == JOB_IMG) { PictureLoaded(JobIdx, body, blen, status); JobDone(); return; }
+
     char ctype[96] = "text/html";
     HeaderGet("content-type:", ctype, sizeof(ctype));
     bool html = PrefixCase(ctype, (int)strlen(ctype), "text/html") || PrefixCase(ctype, (int)strlen(ctype), "application/xhtml");
@@ -826,7 +1200,7 @@ static void Finish(void)
     }
 
     strlcpy(BaseUrl, Cur, sizeof(BaseUrl));
-    Loading = false;
+    JobKind = JOB_NONE;
     if (html || (plain && blen > 15 && strstr((char *)body, "<html")) ) ShowHtml((char *)body, (int)blen);
     else if (plain) ShowPlain((char *)body, (int)blen);
     else {
@@ -841,13 +1215,54 @@ static void Finish(void)
         SetTitle();
     }
     SetStatus("Done (%d bytes)%s", (int)BufLen, status >= 400 ? "  -  server answered with an error" : "");
+    Loading = true;
+    NextJob();                                                     /* style sheets and pictures; clears Loading when there are none */
 }
 
 static void Draw(void);
 
+/* Opens the connection for the current job (page, style sheet or picture) and sends the request. */
+static void BeginFetch(const char *url)
+{
+    bool page = JobKind == JOB_PAGE;
+    URL u;
+    if (!ParseUrl(url, &u)) { FetchFail("Invalid address", "Only http:// and https:// addresses can be opened.", url); return; }
+    if (page) { SetStatus("Resolving %s...", u.host); Draw(); }
+    uint32_t ip = 0;
+    if (u_resolve(u.host, &ip) < 0) {
+        FetchFail("Cannot find the server", "The host name could not be resolved. Check the address and the network connection.", url);
+        return;
+    }
+    if (page) { SetStatus("Connecting to %s...", u.host); Draw(); }
+    Sock = u_connect(ip, u.port);
+    if (Sock < 0) { FetchFail("Cannot connect", "The server did not accept the connection.", url); return; }
+    if (u.https) {
+        if (page) { SetStatus("Securing the connection to %s...", u.host); Draw(); }
+        Tls = tls_connect(Sock, u.host);
+        if (!Tls) {
+            char d[200];
+            RtlFormat(d, sizeof(d), "The TLS handshake failed: %s.", tls_error());
+            FetchFail("Secure connection failed", d, url);
+            return;
+        }
+    }
+
+    const char *accept = page ? "text/html,text/plain;q=0.9,*/*;q=0.5" : JobKind == JOB_CSS ? "text/css,*/*;q=0.1" : "image/png,image/jpeg,image/gif,image/*;q=0.5,*/*;q=0.1";
+    char req[MAX_URL + 500];
+    int n = RtlFormat(req, sizeof(req),
+                      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (Vivid) VividBrowser/0.2\r\n"
+                      "Accept: %s\r\nAccept-Encoding: identity\r\n"
+                      "Accept-Language: en\r\nConnection: close\r\n\r\n", u.path, u.host, accept);
+    if ((Tls ? tls_send(Tls, req, (size_t)n) : u_send(Sock, req, (size_t)n)) < 0) { FetchFail("Connection lost", "The request could not be sent.", url); return; }
+    BufLen = 0; HdrEnd = 0;
+    LastData = u_ticks();
+    if (page) SetStatus("Waiting for %s...", u.host);
+}
+
 static void StartLoad(const char *url)
 {
     AbortLoad();
+    SubresReset();
     strlcpy(Cur, url, sizeof(Cur));
     strlcpy(UrlText, url, sizeof(UrlText));
     UrlSel = false;
@@ -859,47 +1274,17 @@ static void StartLoad(const char *url)
         return;
     }
     URL u;
-    if (!ParseUrl(url, &u)) { ShowError("Invalid address", "Only http:// addresses can be opened.", url); return; }
+    if (!ParseUrl(url, &u)) { ShowError("Invalid address", "Only http:// and https:// addresses can be opened.", url); return; }
     Loading = true;
-    SetStatus("Resolving %s...", u.host);
-    Draw();
-    uint32_t ip = 0;
-    if (u_resolve(u.host, &ip) < 0) {
-        ShowError("Cannot find the server", "The host name could not be resolved. Check the address and the network connection.", url);
-        return;
-    }
-    SetStatus("Connecting to %s...", u.host);
-    Draw();
-    Sock = u_connect(ip, u.port);
-    if (Sock < 0) { ShowError("Cannot connect", "The server did not accept the connection.", url); return; }
-    if (u.https) {
-        SetStatus("Securing the connection to %s...", u.host);
-        Draw();
-        Tls = tls_connect(Sock, u.host);
-        if (!Tls) {
-            char d[200];
-            RtlFormat(d, sizeof(d), "The TLS handshake failed: %s.", tls_error());
-            CloseSock();
-            ShowError("Secure connection failed", d, url);
-            return;
-        }
-    }
-
-    char req[MAX_URL + 400];
-    int n = RtlFormat(req, sizeof(req),
-                      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (Vivid) VividBrowser/0.1\r\n"
-                      "Accept: text/html,text/plain;q=0.9,*/*;q=0.5\r\nAccept-Encoding: identity\r\n"
-                      "Accept-Language: en\r\nConnection: close\r\n\r\n", u.path, u.host);
-    if ((Tls ? tls_send(Tls, req, (size_t)n) : u_send(Sock, req, (size_t)n)) < 0) { ShowError("Connection lost", "The request could not be sent.", url); CloseSock(); return; }
-    BufLen = 0; HdrEnd = 0;
-    LastData = u_ticks();
-    SetStatus("Waiting for %s...", u.host);
+    JobKind = JOB_PAGE;
+    JobIdx = 0;
+    BeginFetch(url);
 }
 
 static void Step(void)
 {
     if (Sock < 0) return;
-    if (!Buf) { BufCap = 64 * 1024; Buf = malloc(BufCap); if (!Buf) { ShowError("Out of memory", "", Cur); return; } }
+    if (!Buf) { BufCap = 64 * 1024; Buf = malloc(BufCap); if (!Buf) { FetchFail("Out of memory", "", Cur); return; } }
     uint8_t tmp[4096];
     for (int rounds = 0; rounds < 24; rounds++) {
         long n = Tls ? tls_recv(Tls, tmp, sizeof(tmp), rounds ? 0 : 10) : u_recv(Sock, tmp, sizeof(tmp), rounds ? 0 : 10);
@@ -923,15 +1308,15 @@ static void Step(void)
                 if (!te[0] && HeaderGet("content-length:", cl, sizeof(cl)) && BufLen - (size_t)HdrEnd >= (size_t)ParseInt(cl)) { Finish(); return; }
                 if (PrefixCase(te, (int)strlen(te), "chunked") && BufLen >= 5 && !memcmp(Buf + BufLen - 5, "0\r\n\r\n", 5)) { Finish(); return; }
             }
-            SetStatus("Receiving data... %d KB", (int)(BufLen / 1024));
+            if (JobKind == JOB_PAGE) SetStatus("Receiving data... %d KB", (int)(BufLen / 1024));
         } else if (n == 0) { Finish(); return; }
         else if (n == ST_END) {
             if (u_ticks() - LastData > 20000) {
-                if (BufLen) Finish(); else { CloseSock(); ShowError("The server took too long to respond", "No data arrived for 20 seconds.", Cur); }
+                if (BufLen) Finish(); else FetchFail("The server took too long to respond", "No data arrived for 20 seconds.", Cur);
             }
             return;
         } else {
-            if (BufLen) Finish(); else { CloseSock(); ShowError("Connection error", "The connection was lost.", Cur); }
+            if (BufLen) Finish(); else FetchFail("Connection error", "The connection was lost.", Cur);
             return;
         }
     }
@@ -1006,32 +1391,86 @@ static const char *LinkUrl(int link, char *out, size_t cap)
 
 static int PageTop(void) { return TOP_H + 8; }
 
+static uint32_t DefaultText(void)
+{
+    if (!PageBg) return Th.text;
+    int lum = (int)((PageBg >> 16 & 255) * 30 + (PageBg >> 8 & 255) * 59 + (PageBg & 255) * 11) / 100;
+    return lum >= 128 ? 0x202020 : 0xE8E8E8;
+}
+
+static int XMap[4096];
+
+/* Draws a decoded picture scaled to w x h at (x, y), clipped to the page view. */
+static void DrawPicture(CANVAS *c, const PIC *pc, int x, int y, int w, int h)
+{
+    int vt = TOP_H, vb = TOP_H + ViewH();
+    if (w > 4096) w = 4096;
+    int sw = pc->img.w, sh = pc->img.h;
+    for (int dx = 0; dx < w; dx++) XMap[dx] = (int)((int64_t)dx * sw / w);
+    for (int dy = 0; dy < h; dy++) {
+        int py = y + dy;
+        if (py < vt || py >= vb || py >= c->h) continue;
+        const uint32_t *srow = pc->img.px + (size_t)((int64_t)dy * sh / h) * (size_t)sw;
+        uint32_t *drow = c->px + (size_t)py * (size_t)c->stride;
+        int x0 = x < 0 ? -x : 0, x1 = x + w > c->w ? c->w - x : w;
+        if (!pc->alpha && w == sw) {
+            for (int dx = x0; dx < x1; dx++) drow[x + dx] = srow[dx] & 0xFFFFFF;
+        } else if (!pc->alpha) {
+            for (int dx = x0; dx < x1; dx++) drow[x + dx] = srow[XMap[dx]] & 0xFFFFFF;
+        } else {
+            for (int dx = x0; dx < x1; dx++) {
+                uint32_t s = srow[XMap[dx]];
+                int a = (int)(s >> 24);
+                if (a == 255) drow[x + dx] = s & 0xFFFFFF;
+                else if (a) drow[x + dx] = gfx_blend(drow[x + dx], s & 0xFFFFFF, a);
+            }
+        }
+    }
+}
+
 static void DrawPage(CANVAS *c)
 {
     int vh = ViewH();
     int left = PageLeft();
     int py = PageTop() - Scroll;
-    uint32_t hi = Th.accent;
+    uint32_t hi = Th.accent, dflt = DefaultText();
+    for (int r = 0; r < NRects; r++) {                       /* CSS backgrounds sit under the text */
+        int y = py + Rects[r].y;
+        if (y + Rects[r].h < TOP_H || y > TOP_H + vh) continue;
+        gfx_fill(c, left + Rects[r].x, y, Rects[r].w, Rects[r].h, Rects[r].color & 0xFFFFFF);
+    }
     for (int b = 0; b < NBoxes; b++) {
         BOX *bx = &Boxes[b];
         int y = py + bx->y;
         if (y + bx->h < TOP_H || y > TOP_H + vh + 8) continue;
         ITEM *it = &Items[bx->item];
         int x = left + bx->x;
-        if (it->kind == K_HR) { gfx_fill(c, x, y, bx->w, 1, Th.border); continue; }
-        if (it->kind == K_BULLET) { gfx_text_f(c, gfx_font(FONT_UI), x, y + 2, Pool + it->off, Th.text2, 255); continue; }
+        if (it->kind == K_HR) { gfx_fill(c, x, y, bx->w, 1, PageBg ? 0xC0C0C0 : Th.border); continue; }
+        if (it->kind == K_BULLET) { gfx_text_f(c, gfx_font(FONT_UI), x, y + 2, Pool + it->off, it->color ? it->color & 0xFFFFFF : dflt, 255); continue; }
+        if (it->kind == K_IMG) {
+            const PIC *pc = it->img >= 0 ? &Pics[it->img] : 0;
+            if (pc && pc->state == 2) DrawPicture(c, pc, x, y, bx->w, bx->h);
+            else {
+                if (it->iw && it->ih) gfx_rect(c, x, y, bx->w, bx->h, Th.border);
+                if (it->off != 0xFFFFFFFFu) gfx_text_f(c, gfx_font(FONT_UI), x + 2, y + 3, Pool + it->off, Th.text3, 255);
+            }
+            if (it->link >= 0 && it->link == HoverLink) gfx_rect(c, x, y, bx->w, bx->h, Th.accent_hover);
+            continue;
+        }
+        if (it->kind != K_WORD) continue;
         const char *t = Pool + it->off;
         bool link = it->link >= 0;
         bool hover = link && it->link == HoverLink;
-        uint32_t col = link ? (hover ? Th.accent_hover : hi) : Th.text;
+        uint32_t own = it->color ? it->color & 0xFFFFFF : 0;
+        uint32_t col = link ? (hover ? Th.accent_hover : own ? own : hi) : own ? own : dflt;
         if (it->style & S_MONO) {
-            if (!link) col = Th.text2;
+            if (!link && !own) col = PageBg ? dflt : Th.text2;
             gfx_text(c, x, y + 3, t, col, -1);
         } else {
             FONT *f = ItemFont(it);
             gfx_text_f(c, f, x, y + 3, t, col, 255);
         }
-        if (link) {                                          /* underline, bridging the gap to the next word of the same link */
+        if (link && !(it->style & S_NOUL)) {                 /* underline, bridging the gap to the next word of the same link */
             int uw = bx->w;
             if (b + 1 < NBoxes && Items[Boxes[b + 1].item].link == it->link && Boxes[b + 1].y == bx->y && Boxes[b + 1].x > bx->x)
                 uw = Boxes[b + 1].x - bx->x;
@@ -1107,7 +1546,7 @@ static void DrawStatus(CANVAS *c)
 static void Draw(void)
 {
     CANVAS *c = &Win->cv;
-    gfx_fill(c, 0, 0, Win->w, Win->h, Th.surface);
+    gfx_fill(c, 0, 0, Win->w, Win->h, PageBg ? PageBg & 0xFFFFFF : Th.surface);
     DrawPage(c);
     DrawToolbar(c);
     DrawStatus(c);
@@ -1124,7 +1563,7 @@ static int LinkAt(int mx, int my)
     for (int b = 0; b < NBoxes; b++) {
         BOX *bx = &Boxes[b];
         ITEM *it = &Items[bx->item];
-        if (it->kind != K_WORD || it->link < 0) continue;
+        if ((it->kind != K_WORD && it->kind != K_IMG) || it->link < 0) continue;
         int x = left + bx->x, y = py + bx->y;
         if (mx >= x && mx < x + bx->w && my >= y && my < y + bx->h) return it->link;
     }
@@ -1204,7 +1643,9 @@ int main(const char *args)
     Boxes = calloc(MAX_ITEMS + 2000, sizeof(BOX));
     PoolCap = 4 * 1024 * 1024;
     Pool = malloc(PoolCap);
-    if (!Items || !Boxes || !Pool) return 1;
+    CssRules = calloc(CSS_MAX_RULES, sizeof(CRULE));
+    Pics = calloc(MAX_PICS, sizeof(PIC));
+    if (!Items || !Boxes || !Pool || !CssRules || !Pics) return 1;
     Win = gui_create(980, 660, "Browser");
     if (!Win) return 1;
     gui_set_icon(Win, ICON_BROWSER);
@@ -1224,7 +1665,7 @@ int main(const char *args)
             else if (ev.type == EV_KEY) { if (UrlFocus) UrlKey(ev.code, ev.mods); else PageKey(ev.code, ev.mods); }
             else if (ev.type == EV_MOUSE) MouseEvent(&ev);
         }
-        if (Loading) Step();
+        if (Sock >= 0) Step();
         if (Scroll != Target) {                                  /* eased scrolling */
             int d = Target - Scroll;
             int step = d * 38 / 100;
