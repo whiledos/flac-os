@@ -150,6 +150,7 @@ void KiInitializeSystem(void)
     ConInteractive = !DesktopSession();
     if (ConInteractive) HalVgpuRelease();              /* the text console draws on the firmware framebuffer */
     NetInit();
+    HalAudioInit();
     ConInitialize();
 
     if (DesktopSession()) {

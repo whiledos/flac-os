@@ -300,6 +300,35 @@ int64_t KiSyscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
         HalVgpuFlush((uint32_t)a1, (uint32_t)a2, (uint32_t)a3, (uint32_t)a4);
         return 0;
 
+    case SYS_AUDIO_INFO: {
+        ABI_AUDIO ai = { HalAudioPresent(), (uint32_t)HalAudioRate(), 2, 16, (uint32_t)HalAudioVolume() };
+        return VmCopyToUser(p, a1, &ai, sizeof(ai)) ? 0 : E(ST_INVALID);
+    }
+
+    case SYS_AUDIO_WRITE: {
+        if (!HalAudioPresent()) return E(ST_NO_MEDIA);
+        int rate = a3 ? (int)a3 : 48000, ch = a4 ? (int)a4 : 2, bits = a5 ? (int)a5 : 16;
+        size_t fsz = (size_t)ch * (size_t)(bits / 8);
+        if (!fsz || (ch != 1 && ch != 2) || (bits != 8 && bits != 16)) return E(ST_INVALID);
+        size_t total = 0, chunk_max = 32768 / fsz * fsz;
+        uint8_t *buf = ExAllocatePool(chunk_max);
+        if (!buf) return E(ST_NO_MEMORY);
+        while (total + fsz <= a2) {
+            size_t n = a2 - total > chunk_max ? chunk_max : (size_t)(a2 - total) / fsz * fsz;
+            if (!VmCopyFromUser(p, buf, a1 + total, n)) { ExFreePool(buf); return total ? (int64_t)total : E(ST_INVALID); }
+            if (HalAudioPlayPcm(buf, n / fsz, rate, ch, bits) < 0) { ExFreePool(buf); return total ? (int64_t)total : E(ST_INVALID); }
+            total += n;
+        }
+        ExFreePool(buf);
+        return (int64_t)total;
+    }
+
+    case SYS_AUDIO_CTL:
+        if (a1 == AUDIO_CTL_VOLUME) { HalAudioSetVolume((int)a2); return 0; }
+        if (a1 == AUDIO_CTL_DRAIN) { HalAudioDrain(); return 0; }
+        if (a1 == AUDIO_CTL_STOP) { HalAudioStop(); return 0; }
+        return E(ST_INVALID);
+
     case SYS_FB_MAP: {
         if (!KeBoot.has_fb) return E(ST_NO_MEDIA);
         uint64_t phys = HalVgpuActive() ? HalVgpuBackingPhys() : (uint64_t)KeBoot.fb.addr - MmHhdmOffset;

@@ -235,6 +235,22 @@ def roots_bin():
     return out.read_bytes()
 
 
+def chime_wav():
+    """A short two-note chime (22.05 kHz, 16-bit, mono) for /usr/share/sounds/chime.wav, made from sine waves."""
+    import io, math, struct, wave
+    rate, out = 22050, []
+    for freq, secs in ((660.0, 0.18), (880.0, 0.32)):
+        n = int(rate * secs)
+        for i in range(n):
+            env = min(1.0, i / 300.0) * min(1.0, (n - i) / 2500.0)
+            out.append(int(9000 * env * math.sin(2 * math.pi * freq * i / rate)))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes(struct.pack("<%dh" % len(out), *out))
+    return buf.getvalue()
+
+
 def build_image(kernel, apps):
     import mkimage
     print("  IMG ", (BUILD / "static.img").relative_to(ROOT))
@@ -254,6 +270,7 @@ def build_image(kernel, apps):
         img.add_file("/boot/static.sys", kernel.read_bytes())
         img.add_file("/etc/vivid/system.ini", system_ini())
         img.add_file("/etc/ssl/roots.bin", roots_bin())
+        img.add_file("/usr/share/sounds/chime.wav", chime_wav())
         for name, path in apps.items():
             img.add_file(("/usr/bin/" if name in SYSTEM_APPS else "/bin/") + name, path.read_bytes())
         img.add_file("/etc/hostname", HOSTNAME)
@@ -318,6 +335,13 @@ def qemu_args(headless=False, serial="stdio", extra=None):
         # QEMU refreshes the display at 30 Hz by default no matter how fast the guest draws: that was the "30 Hz" look
         "-vga", "none", "-device", "virtio-vga,xres=1280,yres=800",
     ]
+    # sound: an AC97 card; VIVID_AUDIO=wav:FILE records to a WAV file (tests), =none silences it, default is the host speakers
+    audio = os.environ.get("VIVID_AUDIO", "dsound" if os.name == "nt" else "none")
+    if audio.startswith("wav:"):
+        backend = "wav,id=snd0,path=%s" % audio[4:]
+    else:
+        backend = "%s,id=snd0" % audio
+    args += ["-audiodev", backend, "-device", "AC97,audiodev=snd0"]
     if os.environ.get("VIVID_MODE") == "install":              # a blank second disk to install onto
         make_target()
         args += ["-drive", "file=%s,format=raw,if=ide,index=1" % (BUILD / "target.img")]

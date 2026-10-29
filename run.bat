@@ -77,5 +77,5 @@ exit /b 0
   -drive if=pflash,format=raw,file="%VARS%" ^
   -drive file="%DISK0%",format=raw,if=ide,index=0 %DISK1% ^
   -netdev user,id=net0 -device e1000,netdev=net0 ^
-  -vga none -device virtio-vga,xres=1280,yres=800 -display gtk,grab-on-hover=on,zoom-to-fit=off,show-menubar=off %SERIAL%
+  -vga none -device virtio-vga,xres=1280,yres=800 -audiodev dsound,id=snd0 -device AC97,audiodev=snd0 -display gtk,grab-on-hover=on,zoom-to-fit=off,show-menubar=off %SERIAL%
 exit /b %errorlevel%

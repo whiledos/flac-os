@@ -21,7 +21,20 @@ enum {
     SYS_NET_INFO, SYS_NET_RESOLVE, SYS_SOCK_CONNECT, SYS_SOCK_SEND, SYS_SOCK_RECV, SYS_SOCK_CLOSE, SYS_PING, SYS_ENTROPY,
     SYS_DISK_INFO, SYS_DISK_IO, SYS_DISK_RESCAN,   /* installer: raw disk access (never the system disk) */
     SYS_FB_FLUSH,                    /* a1..a4: x, y, w, h - publish a rectangle of the framebuffer (virtio-gpu) */
+    SYS_AUDIO_INFO,                  /* a1: ABI_AUDIO* */
+    SYS_AUDIO_WRITE,                 /* a1 = PCM, a2 = bytes, a3 = rate (0: 48000), a4 = channels (0: 2), a5 = bits (0: 16); blocks while queueing */
+    SYS_AUDIO_CTL,                   /* a1 = AUDIO_CTL_*, a2 = argument */
 };
+
+#define AUDIO_CTL_VOLUME 0           /* a2 = 0..100 */
+#define AUDIO_CTL_DRAIN  1           /* wait until everything queued has been played */
+#define AUDIO_CTL_STOP   2           /* drop what is queued */
+
+typedef struct ABI_AUDIO {
+    uint32_t present;                /* an AC97 controller was found */
+    uint32_t rate, channels, bits;   /* the native output format: 48000, 2, 16 */
+    uint32_t volume;                 /* 0..100 */
+} ABI_AUDIO;
 
 typedef struct ABI_DISK {
     uint64_t sectors;

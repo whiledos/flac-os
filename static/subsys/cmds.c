@@ -1238,6 +1238,98 @@ static int CmdSource(int argc, char **argv)
 static int CmdTrue(int argc, char **argv) { (void)argc; (void)argv; return 0; }
 static int CmdFalse(int argc, char **argv) { (void)argc; (void)argv; return 1; }
 
+static int CmdVolume(int argc, char **argv)
+{
+    if (!HalAudioPresent()) { ShMsg("volume: no sound device\n"); return 1; }
+    if (argc >= 2) {
+        bool ok;
+        uint64_t v = RtlParseU64(argv[1], 10, &ok);
+        if (!ok || v > 100) { ShMsg("volume: expected a number from 0 to 100\n"); return 1; }
+        HalAudioSetVolume((int)v);
+    }
+    Out("volume %d%%\n", HalAudioVolume());
+    return 0;
+}
+
+/* beep [hz] [ms]: a sine tone */
+static int CmdBeep(int argc, char **argv)
+{
+    if (!HalAudioPresent()) { ShMsg("beep: no sound device\n"); return 1; }
+    uint64_t hz = 440, ms = 300;
+    bool ok = true;
+    if (argc >= 2) hz = RtlParseU64(argv[1], 10, &ok);
+    if (ok && argc >= 3) ms = RtlParseU64(argv[2], 10, &ok);
+    if (!ok || hz < 20 || hz > 20000 || ms == 0 || ms > 20000) { ShMsg("usage: beep [20-20000 Hz] [1-20000 ms]\n"); return 1; }
+    int16_t blk[2048 * 2];
+    uint64_t frames = ms * 48, phase = 0, step = (hz << 10 << 16) / 48000;     /* 16.16 fixed point, 1024 steps per period */
+    for (uint64_t done = 0; done < frames; ) {
+        int n = frames - done > 2048 ? 2048 : (int)(frames - done);
+        for (int i = 0; i < n; i++, phase += step) {
+            int s = HalAudioSine((unsigned)(phase >> 16)) / 4;                  /* leave headroom */
+            int fade = 1000;                                                    /* 1000-sample fade in and out against clicks */
+            uint64_t pos = done + (uint64_t)i;
+            int gain = pos < (uint64_t)fade ? (int)pos : (frames - pos) < (uint64_t)fade ? (int)(frames - pos) : fade;
+            s = s * gain / fade;
+            blk[2 * i] = blk[2 * i + 1] = (int16_t)s;
+        }
+        if (HalAudioWrite(blk, (size_t)n * 4) < 0) return 1;
+        done += (uint64_t)n;
+    }
+    HalAudioDrain();
+    return 0;
+}
+
+/* play FILE.wav: PCM WAV files (8 or 16 bit, mono or stereo, any rate) */
+static int CmdPlay(int argc, char **argv)
+{
+    if (argc < 2) { ShMsg("usage: play file.wav\n"); return 1; }
+    if (!HalAudioPresent()) { ShMsg("play: no sound device\n"); return 1; }
+    char abs[VFS_PATH_MAX];
+    if (!ST_SUCCESS(ShResolve(argv[1], abs))) { ShErr("play", argv[1], ST_INVALID); return 1; }
+    FILE_INFO fi;
+    STATUS st = VfsStat(abs, &fi);
+    if (!ST_SUCCESS(st)) { ShErr("play", argv[1], st); return 1; }
+    if ((fi.attr & FA_DIRECTORY) || fi.size < 44 || fi.size > (48u << 20)) { ShMsg("play: %s: not a usable WAV file\n", argv[1]); return 1; }
+    uint8_t *w = ExAllocatePool((size_t)fi.size);
+    if (!w) { ShMsg("play: out of memory\n"); return 1; }
+    size_t have = 0;
+    while (have < fi.size) {
+        size_t got = 0;
+        st = VfsRead(abs, have, w + have, (size_t)fi.size - have, &got);
+        if (!ST_SUCCESS(st) || !got) break;
+        have += got;
+    }
+    int rc = 1;
+    if (have == fi.size && !memcmp(w, "RIFF", 4) && !memcmp(w + 8, "WAVE", 4)) {
+        int channels = 0, rate = 0, bits = 0, fmt = 0;
+        size_t off = 12;
+        while (off + 8 <= have) {
+            uint32_t len = (uint32_t)w[off + 4] | (uint32_t)w[off + 5] << 8 | (uint32_t)w[off + 6] << 16 | (uint32_t)w[off + 7] << 24;
+            const uint8_t *body = w + off + 8;
+            if (!memcmp(w + off, "fmt ", 4) && len >= 16 && off + 8 + 16 <= have) {
+                fmt = body[0] | body[1] << 8; channels = body[2] | body[3] << 8;
+                rate = (int)((uint32_t)body[4] | (uint32_t)body[5] << 8 | (uint32_t)body[6] << 16 | (uint32_t)body[7] << 24);
+                bits = body[14] | body[15] << 8;
+            } else if (!memcmp(w + off, "data", 4)) {
+                size_t avail = have - (off + 8);
+                if (len > avail) len = (uint32_t)avail;
+                if (fmt != 1 || (channels != 1 && channels != 2) || (bits != 8 && bits != 16) || rate < 4000) {
+                    ShMsg("play: only PCM WAV (8/16-bit, mono/stereo) is supported (format %d, %d ch, %d bit, %d Hz)\n", fmt, channels, bits, rate);
+                } else {
+                    size_t fsz = (size_t)channels * (size_t)(bits / 8);
+                    Out("%d Hz, %d-bit, %s, %u.%u s\n", rate, bits, channels == 1 ? "mono" : "stereo",
+                        (unsigned)(len / fsz / (size_t)rate), (unsigned)(len / fsz * 10 / (size_t)rate % 10));
+                    if (HalAudioPlayPcm(body, len / fsz, rate, channels, bits) >= 0) { HalAudioDrain(); rc = 0; }
+                }
+                break;
+            }
+            off += 8 + len + (len & 1);
+        }
+    } else ShMsg("play: %s: not a WAV file\n", argv[1]);
+    ExFreePool(w);
+    return rc;
+}
+
 static int CmdSleep(int argc, char **argv)
 {
     if (argc < 2) { ShMsg("sleep: missing operand\n"); return 1; }
@@ -1771,6 +1863,9 @@ const BUILTIN ShBuiltins[] = {
     { "source",    "file",                "run commands from a file",           CmdSource },
     { ".",         "file",                "run commands from a file",           CmdSource },
     { "sleep",     "seconds",             "delay",                              CmdSleep },
+    { "beep",      "[hz] [ms]",           "play a tone",                        CmdBeep },
+    { "play",      "file.wav",            "play a PCM WAV file",                CmdPlay },
+    { "volume",    "[0-100]",             "show or set the output volume",      CmdVolume },
     { "true",      "",                    "do nothing, successfully",           CmdTrue },
     { "false",     "",                    "do nothing, unsuccessfully",         CmdFalse },
     { "zsh",       "[--version]",         "the shell",                          CmdZsh },

@@ -128,6 +128,17 @@ void HalPciInit(void);
 int  HalPciCount(void);
 const HAL_PCI_DEV *HalPciAt(int index);
 void HalPciEnableBusMaster(const HAL_PCI_DEV *d);              /* I/O + memory decode + DMA */
+/* ---- audio (AC97) ----------------------------------------------------- */
+bool HalAudioInit(void);
+bool HalAudioPresent(void);
+int  HalAudioRate(void);                                         /* sample rate of the output stream (48000) */
+int  HalAudioVolume(void);
+void HalAudioSetVolume(int pct);                                 /* 0..100 */
+long HalAudioWrite(const void *pcm, size_t bytes);               /* 16-bit stereo PCM at HalAudioRate(); blocks while the ring is full */
+void HalAudioDrain(void);
+void HalAudioStop(void);
+long HalAudioPlayPcm(const void *data, size_t frames, int rate, int channels, int bits);   /* converts to 48 kHz stereo */
+int  HalAudioSine(unsigned phase);                               /* phase 0..1023 = one period */
 uint64_t HalRandom64(void);                                     /* RDTSC / RDRAND mixed entropy */
 
 /* ---- Bochs VGA (video mode setting) --------------------------------------- */

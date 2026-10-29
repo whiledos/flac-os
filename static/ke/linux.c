@@ -87,7 +87,7 @@ void LinuxContextSwitch(THREAD *prev, THREAD *next)
 
 /* ---- per-process state ---------------------------------------------------------------------- */
 
-enum { LF_FREE = 0, LF_STDIN, LF_STDOUT, LF_FILE, LF_DIR, LF_NULL, LF_ZERO, LF_RANDOM, LF_PIPE_R, LF_PIPE_W };
+enum { LF_FREE = 0, LF_STDIN, LF_STDOUT, LF_FILE, LF_DIR, LF_NULL, LF_ZERO, LF_RANDOM, LF_PIPE_R, LF_PIPE_W, LF_DSP };
 #define LINUX_MAX_FDS 64
 
 typedef struct LFD {
@@ -153,6 +153,7 @@ typedef struct LSTATE {
     LFD      fd[LINUX_MAX_FDS];
     char     cwd[VFS_PATH_MAX];
     uint64_t in_off;                                /* position in the shell's stdin buffer (pipe / redirect) */
+    int      dsp_rate, dsp_channels, dsp_bits;      /* /dev/dsp format (OSS): defaults are 8 kHz mono unsigned 8-bit */
     char     line[256];                             /* a line typed on the console, handed out piecemeal */
     size_t   line_len, line_pos;
 } LSTATE;
@@ -507,6 +508,49 @@ out:
     return r;
 }
 
+/* /dev/dsp: converts what the program wrote (in the format it set up) to the 48 kHz stereo output. */
+static int64_t DspWrite(PROCESS *p, uint64_t uva, uint64_t n)
+{
+    LSTATE *s = LX(p);
+    size_t fsz = (size_t)s->dsp_channels * (size_t)(s->dsp_bits / 8);
+    size_t chunk_max = 32768 / fsz * fsz;
+    uint8_t *buf = ExAllocatePool(chunk_max);
+    if (!buf) return LERR(L_ENOMEM);
+    uint64_t done = 0;
+    while (done + fsz <= n) {
+        size_t c = n - done > chunk_max ? chunk_max : (size_t)(n - done) / fsz * fsz;
+        if (!VmCopyFromUser(p, buf, uva + done, c)) { ExFreePool(buf); return done ? (int64_t)done : LERR(L_EFAULT); }
+        if (HalAudioPlayPcm(buf, c / fsz, s->dsp_rate, s->dsp_channels, s->dsp_bits) < 0) { ExFreePool(buf); return done ? (int64_t)done : LERR(L_EIO); }
+        done += c;
+    }
+    ExFreePool(buf);
+    return (int64_t)n;                                           /* a trailing partial frame is dropped, as OSS does */
+}
+
+/* the OSS ioctls we understand; every one reads or writes an int */
+static int64_t DspIoctl(PROCESS *p, uint64_t cmd, uint64_t arg)
+{
+    LSTATE *s = LX(p);
+    int32_t v = 0;
+    if ((cmd & 0xC0000000u) == 0xC0000000u && !VmCopyFromUser(p, &v, arg, 4)) return LERR(L_EFAULT);     /* read-write ioctls carry an input value */
+    switch (cmd) {
+    case 0x5000: HalAudioStop(); return 0;                       /* SNDCTL_DSP_RESET */
+    case 0x5001: HalAudioDrain(); return 0;                      /* SNDCTL_DSP_SYNC */
+    case 0xC0045002: if (v < 4000 || v > 192000) return LERR(L_EINVAL); s->dsp_rate = v; break;                 /* SPEED */
+    case 0xC0045003: s->dsp_channels = v ? 2 : 1; v = v ? 1 : 0; break;                                         /* STEREO */
+    case 0xC0045006: if (v != 1 && v != 2) return LERR(L_EINVAL); s->dsp_channels = v; break;                   /* CHANNELS */
+    case 0xC0045005:                                                                                            /* SETFMT */
+        if (v == 0x10) s->dsp_bits = 16;                          /* AFMT_S16_LE */
+        else if (v == 0x08) s->dsp_bits = 8;                      /* AFMT_U8 */
+        else if (v != 0) { v = s->dsp_bits == 16 ? 0x10 : 0x08; }  /* unsupported: report the current one */
+        break;
+    case 0x8004500B: v = 0x18; break;                            /* GETFMTS: U8 | S16_LE */
+    case 0xC0045004: v = 0; break;                               /* GETBLKSIZE-ish / fragment: nothing to report */
+    default: return LERR(L_EINVAL);
+    }
+    return ((cmd & 0xC0000000u) && !VmCopyToUser(p, arg, &v, 4)) ? LERR(L_EFAULT) : 0;
+}
+
 static int64_t WriteAt(PROCESS *p, LFD *f, uint64_t uva, uint64_t n, uint64_t off)
 {
     if (f->kind == LF_STDOUT) {
@@ -521,6 +565,7 @@ static int64_t WriteAt(PROCESS *p, LFD *f, uint64_t uva, uint64_t n, uint64_t of
         return (int64_t)done;
     }
     if (f->kind == LF_NULL || f->kind == LF_ZERO || f->kind == LF_RANDOM) return (int64_t)n;
+    if (f->kind == LF_DSP) return DspWrite(p, uva, n);
     if (f->kind == LF_DIR) return LERR(L_EISDIR);
     if (f->kind != LF_FILE || (f->flags & O_ACCMODE) == 0) return LERR(L_EBADF);
 
@@ -642,6 +687,13 @@ static int64_t DoOpen(PROCESS *p, const char *path, uint32_t flags)
     if (!strcmp(path, "/dev/zero"))                              { f->kind = LF_ZERO;   return fd; }
     if (!strcmp(path, "/dev/urandom") || !strcmp(path, "/dev/random")) { f->kind = LF_RANDOM; return fd; }
     if (!strcmp(path, "/dev/tty") || !strcmp(path, "/dev/console"))    { f->kind = LF_STDOUT; return fd; }
+    if (!strcmp(path, "/dev/dsp") || !strcmp(path, "/dev/audio")) {                 /* OSS audio output */
+        if (!HalAudioPresent()) return LERR(L_ENODEV);
+        LX(p)->dsp_rate = 8000; LX(p)->dsp_channels = 1; LX(p)->dsp_bits = 8;
+        f->kind = LF_DSP;
+        return fd;
+    }
+    if (!strcmp(path, "/dev/mixer")) { f->kind = LF_NULL; return fd; }
 
     bool want_write = (flags & O_ACCMODE) != 0;
     FILE_INFO fi;
@@ -858,6 +910,7 @@ static int64_t DoIoctl(PROCESS *p, int64_t fd, uint64_t cmd, uint64_t arg)
 {
     LFD *f = GetFd(p, fd);
     if (!f) return LERR(L_EBADF);
+    if (f->kind == LF_DSP) return DspIoctl(p, cmd, arg);
     if (!FdIsTty(f)) return LERR(L_ENOTTY);
     switch (cmd) {
     case 0x5401: {                                               /* TCGETS: cooked mode, echo on */

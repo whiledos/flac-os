@@ -11,6 +11,7 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
   wallpaper blur and a lock screen.
 - **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, CSS subset, PNG/JPEG/GIF, no JS), monitor, installer.
 - **Linux programs:** static x86-64 ELF and static-PIE binaries run through a Linux syscall layer (files, fork/execve/wait4, pipes, tty).
+- **Sound:** Intel AC97 output (48 kHz stereo); `beep`, `play file.wav`, `volume`; `/dev/dsp` (OSS) for Linux programs.
 - **Installer:** GPT partitioning, FAT32 format, system copy, user account, language, hostname.
 
 ## Requirements
@@ -29,6 +30,7 @@ run.bat serial          also attach the kernel log (COM1) to the console
 run.bat install         live system + blank second disk (build\target.img) to install onto
 run.bat installed       boot the installed system (build\target.img)
 set VIVID_VM=vmware     run in VMware Workstation/Player instead
+set VIVID_AUDIO=wav:out.wav  record the sound card to a file (default: dsound; none = silent)
 ```
 
 ```
@@ -63,7 +65,7 @@ python tools/dtest.py ...                desktop test: mouse, keys, screenshot (
 ## Roadmap
 
 - Dynamic linking and threads for Linux programs.
-- Sound, per-user home directories.
+- Per-user home directories; more sound hardware (Intel HDA) and audio input.
 
 ## Licenses of third-party assets
 

@@ -38,6 +38,12 @@ static inline int   u_spawn(const char *p, const char *args) { return (int)sys2(
 static inline int   u_wait(int pid)                        { return (int)sys1(SYS_WAIT, pid); }
 static inline void  u_sleep(uint32_t ms)                   { sys1(SYS_SLEEP, ms); }
 static inline void  u_yield(void)                          { sys0(SYS_YIELD); }
+static inline int  u_audio_info(ABI_AUDIO *a)                { return (int)sys1(SYS_AUDIO_INFO, U(a)); }
+/* Plays raw PCM (8-bit unsigned or 16-bit signed, mono or stereo, any rate); returns bytes accepted. Blocks while queueing. */
+static inline long u_audio_write(const void *pcm, size_t bytes, int rate, int channels, int bits) { return sys6(SYS_AUDIO_WRITE, U(pcm), bytes, (uint64_t)rate, (uint64_t)channels, (uint64_t)bits); }
+static inline int  u_audio_volume(int pct)                    { return (int)sys2(SYS_AUDIO_CTL, AUDIO_CTL_VOLUME, (uint64_t)pct); }
+static inline int  u_audio_drain(void)                        { return (int)sys2(SYS_AUDIO_CTL, AUDIO_CTL_DRAIN, 0); }
+static inline int  u_audio_stop(void)                         { return (int)sys2(SYS_AUDIO_CTL, AUDIO_CTL_STOP, 0); }
 static inline uint64_t u_ticks(void)                       { return (uint64_t)sys0(SYS_TICKS); }
 static inline void *u_mmap(size_t n)                       { int64_t r = sys1(SYS_MMAP, n); return r < 0 ? 0 : (void *)r; }
 static inline int   u_fb_info(ABI_FB *f)                   { return (int)sys1(SYS_FB_INFO, U(f)); }
