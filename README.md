@@ -6,7 +6,7 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
 ## Features
 
 - **Kernel:** scheduler, ring 3, system calls, virtual memory, object namespace, ATA with bus-master DMA, GPT, VFS + FAT32 (in Rust),
-  network stack (e1000, ARP, IPv4, ICMP, UDP, DNS, DHCP, TCP, sockets), TLS 1.2 client, zsh-like shell.
+  network stack (e1000, ARP, IPv4, ICMP, UDP, DNS, DHCP, TCP, sockets), TLS 1.2 client with certificate verification, zsh-like shell.
 - **Graphics:** Bochs VGA and virtio-gpu; a desktop compositor and window manager with a floating top bar, dock, animations,
   wallpaper blur and a lock screen.
 - **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, CSS subset, PNG/JPEG/GIF, no JS), monitor, installer.
@@ -54,7 +54,7 @@ python tools/dtest.py ...                desktop test: mouse, keys, screenshot (
 
 ## Known limitations
 
-- HTTPS certificates are not verified; random numbers come from a weak source (TSC).
+- HTTPS certificates are verified against the Mozilla root store, but without revocation checks (CRL/OCSP); random numbers come from a weak source (TSC).
 - The browser has no JavaScript; CSS is a subset (no float/flex/grid); JPEG must be baseline.
 - The home directory is always `/home/admin`.
 - Under VMware video goes through firmware GOP (no resolution change in Settings).
@@ -63,9 +63,9 @@ python tools/dtest.py ...                desktop test: mouse, keys, screenshot (
 ## Roadmap
 
 - Dynamic linking and threads for Linux programs.
-- Certificate checks, sound, per-user home directories.
+- Sound, per-user home directories.
 
 ## Licenses of third-party assets
 
 Fluent UI System Icons and Fluent Emoji (MIT), Inter and JetBrains Mono (SIL OFL), MacTahoe icons and cursors, WhiteSur,
-Papirus (GPL-3.0), Limine (BSD-2). License files are next to the sources in `tools/icons_src/` and `boot/limine/`.
+Papirus (GPL-3.0), Limine (BSD-2), Mozilla root certificates (MPL-2.0, via certifi). License files are next to the sources in `tools/icons_src/` and `boot/limine/`.

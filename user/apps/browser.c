@@ -71,6 +71,10 @@ typedef struct RECTB { int x, y, w, h; uint32_t color; } RECTB;
 static RECTB Rects[256];
 static int NRects;
 
+static char InsecureHost[128];                       /* a host the user chose to trust without a valid certificate */
+static char FailedHost[128];                         /* the host whose certificate was just rejected */
+static bool PageVerified;                            /* the page came over TLS with a verified certificate */
+
 static char *PageHtml;                               /* the page source, kept to lay out again once style sheets are in */
 static int PageHtmlLen;
 
@@ -633,10 +637,10 @@ static void AddBox(int x, int w, int h, int item)
 /* Size at which a picture item is shown; false if it takes no room (not loaded, no alt text, no size). */
 static bool ImageSize(const ITEM *it, int W, int *pw, int *ph, bool *loaded)
 {
-    const PIC *pc = it->img >= 0 ? &Pics[it->img] : 0;
+    const PIC *pc = it->img >= 0 && it->img < NPics ? &Pics[it->img] : 0;
     int w, h;
     *loaded = false;
-    if (pc && pc->state == 2 && pc->img.w > 0 && pc->img.h > 0) {
+    if (pc && pc->state == 2 && pc->img.px && pc->img.w > 0 && pc->img.h > 0) {
         w = pc->img.w; h = pc->img.h;
         if (it->iw && it->ih) { w = it->iw; h = it->ih; }
         else if (it->iw) { h = h * it->iw / w; w = it->iw; }
@@ -886,8 +890,8 @@ static const char *HomeHtml =
     "<p>This is the Vivid web browser. It speaks HTTP and HTTPS (TLS 1.2, X25519 + AES-GCM) over the e1000 "
     "network stack of the <b>static</b> kernel and renders a useful subset of HTML: headings, paragraphs, "
     "lists, links, preformatted text, a CSS subset (colours, fonts, alignment, backgrounds) and PNG, JPEG "
-    "and GIF pictures. There is no JavaScript. HTTPS connections are encrypted but the server certificate is "
-    "<b>not verified</b>.</p>"
+    "and GIF pictures. There is no JavaScript. HTTPS server certificates are checked against the Mozilla root "
+    "store; a site with an invalid certificate is blocked unless you choose to continue.</p>"
     "<h2>Pages to try</h2>"
     "<ul>"
     "<li><a href=\"http://example.com/\">example.com</a> - the classic example page</li>"
@@ -942,7 +946,9 @@ static void ShowError(const char *head, const char *detail, const char *url)
     esc[o] = 0;
     RtlFormat(html, sizeof(html),
               "<html><head><title>%s</title></head><body><h1>%s</h1><p>%s</p><p><code>%s</code></p>"
-              "<p><a href=\"about:home\">Go to the start page</a></p></body></html>", head, head, detail, esc);
+              "<p><a href=\"about:home\">Go to the start page</a></p>%s</body></html>", head, head, detail, esc,
+              FailedHost[0] && !strcmp(head, "Your connection is not private")
+                  ? "<p><a href=\"about:trust\">Continue anyway (not safe)</a> - only for sites you know and trust.</p>" : "");
     ShowHtml(html, (int)strlen(html));
     Loading = false;
     SetStatus("%s", head);
@@ -983,6 +989,7 @@ static void AbortLoad(void)
 static void SubresReset(void)
 {
     for (int i = 0; i < NPics; i++) img_free(&Pics[i].img);
+    memset(Pics, 0, sizeof(PIC) * MAX_PICS);                       /* items of the page still on screen must not find a stale picture */
     NPics = 0; PicBytes = 0; NCssLinks = 0;
     CssN = CssExtN = 0; CssSorted = 0; CssDirty = false;
 }
@@ -1238,13 +1245,20 @@ static void BeginFetch(const char *url)
     if (Sock < 0) { FetchFail("Cannot connect", "The server did not accept the connection.", url); return; }
     if (u.https) {
         if (page) { SetStatus("Securing the connection to %s...", u.host); Draw(); }
-        Tls = tls_connect(Sock, u.host);
+        Tls = tls_connect_opt(Sock, u.host, !strcmp(u.host, InsecureHost) ? TLS_INSECURE : 0);
         if (!Tls) {
-            char d[200];
-            RtlFormat(d, sizeof(d), "The TLS handshake failed: %s.", tls_error());
-            FetchFail("Secure connection failed", d, url);
+            char d[260];
+            if (tls_cert_failure() && page) {                       /* offer to go on anyway */
+                strlcpy(FailedHost, u.host, sizeof(FailedHost));
+                RtlFormat(d, sizeof(d), "The identity of %s could not be verified: %s. Someone may be pretending to be this site.", u.host, tls_error());
+                FetchFail("Your connection is not private", d, url);
+            } else {
+                RtlFormat(d, sizeof(d), "The TLS handshake failed: %s.", tls_error());
+                FetchFail("Secure connection failed", d, url);
+            }
             return;
         }
+        if (page) PageVerified = tls_verified(Tls);
     }
 
     const char *accept = page ? "text/html,text/plain;q=0.9,*/*;q=0.5" : JobKind == JOB_CSS ? "text/css,*/*;q=0.1" : "image/png,image/jpeg,image/gif,image/*;q=0.5,*/*;q=0.1";
@@ -1278,6 +1292,7 @@ static void StartLoad(const char *url)
     Loading = true;
     JobKind = JOB_PAGE;
     JobIdx = 0;
+    PageVerified = false;
     BeginFetch(url);
 }
 
@@ -1333,7 +1348,7 @@ static void Go(const char *input, bool push)
     while (o > 0 && IsSpace(url[o - 1])) o--;
     url[o] = 0;
     if (!o) return;
-    if (strcmp(url, "about:home") && !strstr(url, "://")) {
+    if (strncmp(url, "about:", 6) && !strstr(url, "://")) {
         char tmp[MAX_URL];
         RtlFormat(tmp, sizeof(tmp), "http://%s", url);
         strlcpy(url, tmp, sizeof(url));
@@ -1341,6 +1356,15 @@ static void Go(const char *input, bool push)
     URL u;
     if (ParseUrl(url, &u)) { NormalizePath(u.path); BuildUrl(&u, url, sizeof(url)); }
 
+    if (!strcmp(url, "about:trust")) {                       /* "continue anyway" after a certificate error */
+        if (FailedHost[0] && HistPos >= 0) {
+            strlcpy(InsecureHost, FailedHost, sizeof(InsecureHost));
+            FailedHost[0] = 0;
+            Redirects = 0;
+            StartLoad(History[HistPos].url);
+        }
+        return;
+    }
     if (push) {
         if (HistPos >= 0) History[HistPos].scroll = Target;
         HistN = HistPos + 1;
@@ -1448,8 +1472,8 @@ static void DrawPage(CANVAS *c)
         if (it->kind == K_HR) { gfx_fill(c, x, y, bx->w, 1, PageBg ? 0xC0C0C0 : Th.border); continue; }
         if (it->kind == K_BULLET) { gfx_text_f(c, gfx_font(FONT_UI), x, y + 2, Pool + it->off, it->color ? it->color & 0xFFFFFF : dflt, 255); continue; }
         if (it->kind == K_IMG) {
-            const PIC *pc = it->img >= 0 ? &Pics[it->img] : 0;
-            if (pc && pc->state == 2) DrawPicture(c, pc, x, y, bx->w, bx->h);
+            const PIC *pc = it->img >= 0 && it->img < NPics ? &Pics[it->img] : 0;
+            if (pc && pc->state == 2 && pc->img.px) DrawPicture(c, pc, x, y, bx->w, bx->h);
             else {
                 if (it->iw && it->ih) gfx_rect(c, x, y, bx->w, bx->h, Th.border);
                 if (it->off != 0xFFFFFFFFu) gfx_text_f(c, gfx_font(FONT_UI), x + 2, y + 3, Pool + it->off, Th.text3, 255);
@@ -1499,7 +1523,7 @@ static void DrawToolbar(CANVAS *c)
     int tx = fx + 38, tw = fw - 54;
     bool plain = !strncmp(Cur, "http://", 7), tls = !strncmp(Cur, "https://", 8);
     if (!UrlFocus && (plain || tls)) {         /* plain HTTP is unencrypted; HTTPS here is encrypted but the server is not verified */
-        const char *tag = plain ? "Not secure" : "Encrypted, not verified";
+        const char *tag = plain ? "Not secure" : PageVerified ? "Secure" : "Encrypted, not verified";
         int cw = gfx_text_wf(fs, tag);
         gfx_text_f(c, fs, tx, 24 - font_height(fs) / 2, tag, Th.text3, 255);
         gfx_vline(c, tx + cw + 8, 14, 20, Th.border);

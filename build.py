@@ -227,6 +227,14 @@ export EDITOR=none
 """
 
 
+def roots_bin():
+    """The TLS trust store (Mozilla roots, tools/ca/cacert.pem) in the format the browser loads."""
+    import mkroots
+    out = BUILD / "roots.bin"
+    mkroots.convert(ROOT / "tools" / "ca" / "cacert.pem", out)
+    return out.read_bytes()
+
+
 def build_image(kernel, apps):
     import mkimage
     print("  IMG ", (BUILD / "static.img").relative_to(ROOT))
@@ -245,6 +253,7 @@ def build_image(kernel, apps):
         img.add_file("/limine.conf", LIMINE_CONF.encode())
         img.add_file("/boot/static.sys", kernel.read_bytes())
         img.add_file("/etc/vivid/system.ini", system_ini())
+        img.add_file("/etc/ssl/roots.bin", roots_bin())
         for name, path in apps.items():
             img.add_file(("/usr/bin/" if name in SYSTEM_APPS else "/bin/") + name, path.read_bytes())
         img.add_file("/etc/hostname", HOSTNAME)

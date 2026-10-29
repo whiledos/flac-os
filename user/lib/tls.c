@@ -1,12 +1,39 @@
 #include "tls.h"
+#include "x509.h"
 
 #define TLS_MAX_RECORD 16384
 #define RAW_CAP (5 + TLS_MAX_RECORD + 2048)
 #define HS_CAP (96 * 1024)
 
-static char Err[96];
+static char Err[128];
+static bool CertErr;                                /* the last failure was about the server's certificate */
 const char *tls_error(void) { return Err; }
+bool tls_cert_failure(void) { return CertErr; }
 static void Fail(const char *msg) { strlcpy(Err, msg, sizeof(Err)); }
+
+/* The trust store, read once from /etc/ssl/roots.bin (see tools/mkroots.py). */
+static uint8_t *RootsData;
+static bool RootsTried;
+
+static void LoadRoots(void)
+{
+    if (RootsTried) return;
+    RootsTried = true;
+    ABI_STAT st;
+    if (u_stat("/etc/ssl/roots.bin", &st) < 0 || st.size == 0 || st.size > (2u << 20)) return;
+    int fd = u_open("/etc/ssl/roots.bin", OPEN_READ);
+    if (fd < 0) return;
+    uint8_t *buf = malloc((size_t)st.size);
+    size_t got = 0;
+    while (buf && got < st.size) {
+        long n = u_read(fd, buf + got, (size_t)st.size - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    u_close(fd);
+    if (buf && got == st.size && x509_set_roots(buf, got)) RootsData = buf;
+    else free(buf);
+}
 
 /* ==== SHA-256 / HMAC / PRF ============================================================================ */
 
@@ -504,8 +531,11 @@ struct TLS {
     uint8_t *raw; size_t rawn;                  /* bytes received from the socket, not yet consumed */
     uint8_t *pt; size_t ptn, ptoff;             /* decrypted application data */
     bool     closed;
+    bool     verified;                          /* the server certificate chain and key exchange signature checked out */
     uint8_t *hs; size_t hsn;                    /* handshake transcript */
 };
+
+bool tls_verified(const TLS *t) { return t && t->verified; }
 
 static void Put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
 
@@ -656,9 +686,10 @@ static bool NextHandshake(TLS *t, uint8_t *msg, size_t cap, size_t *mlen, uint32
 
 static void Wipe(TLS *t) { (void)t; }
 
-TLS *tls_connect(int sock, const char *host)
+TLS *tls_connect_opt(int sock, const char *host, int flags)
 {
     Err[0] = 0;
+    CertErr = false;
     TLS *t = calloc(1, sizeof(TLS));
     if (!t) { Fail("out of memory"); return 0; }
     t->sock = sock;
@@ -694,7 +725,7 @@ TLS *tls_connect(int sock, const char *host)
         static const uint8_t fixed[] = {
             0x00, 0x0a, 0x00, 0x06, 0x00, 0x04, 0x00, 0x1d, 0x00, 0x17,            /* supported_groups: x25519, secp256r1 */
             0x00, 0x0b, 0x00, 0x02, 0x01, 0x00,                                     /* ec_point_formats: uncompressed */
-            0x00, 0x0d, 0x00, 0x0c, 0x00, 0x0a, 0x04, 0x03, 0x05, 0x03, 0x08, 0x04, 0x04, 0x01, 0x05, 0x01, /* signature_algorithms */
+            0x00, 0x0d, 0x00, 0x12, 0x00, 0x10, 0x04, 0x03, 0x05, 0x03, 0x08, 0x04, 0x08, 0x05, 0x08, 0x06, 0x04, 0x01, 0x05, 0x01, 0x06, 0x01, /* signature_algorithms */
             0x00, 0x17, 0x00, 0x00,                                                 /* extended_master_secret */
             0xff, 0x01, 0x00, 0x01, 0x00,                                           /* renegotiation_info */
         };
@@ -708,6 +739,11 @@ TLS *tls_connect(int sock, const char *host)
     bool ems = false;
     uint8_t server_pub[65];
     int curve = 0;                                                  /* 0x1d x25519, 0x17 secp256r1 */
+    uint8_t *certs = 0;                                             /* the Certificate message body */
+    size_t certs_len = 0;
+    unsigned ske_scheme = 0;                                        /* signature over the key exchange parameters */
+    uint8_t ske_params[80], ske_sig[600];
+    size_t ske_params_len = 0, ske_sig_len = 0;
     for (;;) {
         size_t ml;
         if (!NextHandshake(t, msg, HS_CAP, &ml, 15000)) goto bad;
@@ -736,13 +772,55 @@ TLS *tls_connect(int sock, const char *host)
                     e += 4 + elen;
                 }
             }
+        } else if (type == 11) {                                    /* Certificate */
+            free(certs);
+            certs = malloc(bl ? bl : 1);
+            if (!certs) { Fail("out of memory"); goto bad; }
+            memcpy(certs, b, bl);
+            certs_len = bl;
         } else if (type == 12) {                                    /* ServerKeyExchange */
             if (bl < 4 || b[0] != 3 || b[1] != 0) { Fail("unsupported key exchange"); goto bad; }
             if (b[2] == 0x1d && b[3] == 32 && bl >= 4 + 32) { curve = 0x1d; memcpy(server_pub, b + 4, 32); }
             else if (b[2] == 0x17 && b[3] == 65 && bl >= 4 + 65 && b[4] == 4) { curve = 0x17; memcpy(server_pub, b + 4, 65); }
             else { Fail("server chose an unsupported curve"); goto bad; }
+            size_t pl = 4 + (size_t)b[3];                           /* the signed parameters: curve type, curve, point */
+            if (pl <= sizeof(ske_params)) memcpy(ske_params, b, pl);
+            ske_params_len = pl;
+            if (bl >= pl + 4) {
+                ske_scheme = ((unsigned)b[pl] << 8) | b[pl + 1];
+                size_t sl = ((size_t)b[pl + 2] << 8) | b[pl + 3];
+                if (sl <= sizeof(ske_sig) && pl + 4 + sl <= bl) { memcpy(ske_sig, b + pl + 4, sl); ske_sig_len = sl; }
+            }
         } else if (type == 13) { Fail("server asks for a client certificate"); goto bad; }
-        else if (type == 14) break;                                 /* ServerHelloDone */
+        else if (type == 14) {                                      /* ServerHelloDone: now the server must prove who it is */
+            if (!(flags & TLS_INSECURE)) {
+                char why[96];
+                X509_KEY leaf;
+                LoadRoots();
+                if (!certs) { Fail("the server sent no certificate"); CertErr = true; goto bad; }
+                ABI_TIME tm;
+                u_time(&tm);
+                uint64_t now = (uint64_t)tm.year * 10000000000ULL + (uint64_t)tm.month * 100000000ULL + (uint64_t)tm.day * 1000000ULL +
+                               (uint64_t)tm.hour * 10000ULL + (uint64_t)tm.minute * 100ULL + tm.second;
+                if (!x509_verify_chain(certs, certs_len, host, now, &leaf, why, sizeof(why))) {
+                    RtlFormat(Err, sizeof(Err), "certificate: %s", why);
+                    CertErr = true;
+                    goto bad;
+                }
+                uint8_t signed_data[64 + sizeof(ske_params)];
+                if (!ske_sig_len || ske_params_len > sizeof(ske_params)) { Fail("the key exchange is not signed"); CertErr = true; goto bad; }
+                memcpy(signed_data, cr, 32);
+                memcpy(signed_data + 32, sr, 32);
+                memcpy(signed_data + 64, ske_params, ske_params_len);
+                if (!x509_verify_signature(&leaf, ske_scheme, signed_data, 64 + ske_params_len, ske_sig, ske_sig_len)) {
+                    Fail("the server's key exchange signature is not valid");
+                    CertErr = true;
+                    goto bad;
+                }
+                t->verified = true;
+            }
+            break;
+        }
     }
     if (!curve) { Fail("no server key exchange"); goto bad; }
 
@@ -810,15 +888,18 @@ TLS *tls_connect(int sock, const char *host)
         if (ml != 16 || msg[0] != 20 || memcmp(msg + 4, want, 12)) { Fail("server Finished does not match"); goto bad; }
     }
 
-    free(msg); free(t->hs); t->hs = 0; free(HsBuf); HsBuf = 0;
+    free(msg); free(certs); free(t->hs); t->hs = 0; free(HsBuf); HsBuf = 0;
     return t;
 
 bad:
     free(msg);
+    free(certs);
     tls_close(t);
     (void)Wipe;
     return 0;
 }
+
+TLS *tls_connect(int sock, const char *host) { return tls_connect_opt(sock, host, 0); }
 
 long tls_send(TLS *t, const void *data, size_t len)
 {
