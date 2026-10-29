@@ -1,0 +1,3 @@
+build/
+static/fat32rs/target/
+__pycache__/

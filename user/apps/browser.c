@@ -1,0 +1,1241 @@
+/* browser - a small web browser for Vivid: address bar, history, HTTP/1.1 (redirects, chunked bodies),
+ * and a renderer for a useful subset of HTML (headings, paragraphs, lists, links, pre/code, rules).
+ * No scripts, no images, no TLS yet: https:// addresses show an explanatory page. */
+#include "gui.h"
+#include "tls.h"
+
+#define TOP_H     48
+#define STATUS_H  24
+#define MAX_ITEMS 30000
+#define MAX_LINKS 1500
+#define MAX_URL   512
+#define MAX_BODY  (3 * 1024 * 1024)
+#define MAX_HIST  48
+
+/* ---- document model ----------------------------------------------------------------------------- */
+
+enum { K_WORD, K_BREAK, K_HR, K_BULLET };
+enum { S_BOLD = 1, S_MONO = 2, S_LINK = 4 };
+
+typedef struct ITEM {
+    uint8_t  kind, style, level;      /* level: heading size for words, break strength for K_BREAK */
+    uint8_t  space;                   /* whitespace before this word in the source */
+    int16_t  indent;                  /* pixels */
+    int16_t  link;                    /* index into LinkOff, -1 if none */
+    uint32_t off;                     /* text in Pool */
+} ITEM;
+
+typedef struct BOX { int x, y, w, h, item; } BOX;
+
+static ITEM *Items;
+static int NItems;
+static char *Pool;
+static size_t PoolLen, PoolCap;
+static uint32_t LinkOff[MAX_LINKS];
+static int NLinks;
+static BOX *Boxes;
+static int NBoxes, DocH;
+static char Title[128];
+
+/* ---- parser state ------------------------------------------------------------------------------- */
+
+static int Bold, Mono, Pre, Head, LinkCur, Indent, ListDepth, SkipDepth, InTitle;
+static int Depth, HideDepth;                          /* element nesting, and the depth of the element that hides its content */
+static int ListOrdered[8], ListCount[8];
+static int PendingSpace;
+static char Word[1024];
+static int WordLen;
+static char BaseUrl[MAX_URL];
+
+static char *PoolAdd(const char *s, int n)
+{
+    if (PoolLen + (size_t)n + 1 > PoolCap) return 0;
+    char *p = Pool + PoolLen;
+    memcpy(p, s, (size_t)n);
+    p[n] = 0;
+    PoolLen += (size_t)n + 1;
+    return p;
+}
+
+static ITEM *AddItem(int kind)
+{
+    if (NItems >= MAX_ITEMS) return 0;
+    ITEM *it = &Items[NItems++];
+    memset(it, 0, sizeof(*it));
+    it->kind = (uint8_t)kind;
+    it->link = -1;
+    it->indent = (int16_t)Indent;
+    return it;
+}
+
+static void FlushWord(void)
+{
+    if (!WordLen) return;
+    ITEM *it = AddItem(K_WORD);
+    char *p = it ? PoolAdd(Word, WordLen) : 0;
+    if (it && p) {
+        it->off = (uint32_t)(p - Pool);
+        it->style = (uint8_t)((Bold || Head >= 3 ? S_BOLD : 0) | (Mono || Pre ? S_MONO : 0) | (LinkCur >= 0 ? S_LINK : 0));
+        it->level = (uint8_t)Head;
+        it->link = (int16_t)LinkCur;
+        it->space = (uint8_t)PendingSpace;
+    } else if (it) NItems--;
+    PendingSpace = 0;
+    WordLen = 0;
+}
+
+static void AddBreak(int level, bool force)
+{
+    FlushWord();
+    if (!force) {
+        if (NItems == 0) return;
+        ITEM *last = &Items[NItems - 1];
+        if (last->kind == K_BREAK && last->level != 2) { if (level > last->level) last->level = (uint8_t)level; return; }
+    }
+    ITEM *it = AddItem(K_BREAK);
+    if (it) it->level = (uint8_t)level;                 /* 0 line, 1 paragraph gap, 2 hard (<br>, pre lines) */
+    PendingSpace = 0;
+}
+
+static void WordPut(uint32_t cp)
+{
+    char enc[4];
+    int n = utf8_encode(cp, enc);
+    if (WordLen + n >= (int)sizeof(Word) - 1) FlushWord();
+    memcpy(Word + WordLen, enc, (size_t)n);
+    WordLen += n;
+}
+
+static const struct { const char *name; uint32_t cp; } Entities[] = {
+    { "amp", '&' }, { "lt", '<' }, { "gt", '>' }, { "quot", '"' }, { "apos", '\'' }, { "nbsp", 0xA0 },
+    { "copy", 0xA9 }, { "reg", 0xAE }, { "mdash", 0x2014 }, { "ndash", 0x2013 }, { "hellip", 0x2026 },
+    { "laquo", 0xAB }, { "raquo", 0xBB }, { "lsquo", 0x2018 }, { "rsquo", 0x2019 }, { "ldquo", 0x201C },
+    { "rdquo", 0x201D }, { "bull", 0x2022 }, { "middot", 0xB7 }, { "trade", 0x2122 }, { "times", 0xD7 },
+    { "euro", 0x20AC }, { "deg", 0xB0 }, { "larr", 0x2190 }, { "rarr", 0x2192 }, { "uarr", 0x2191 },
+    { "darr", 0x2193 }, { "para", 0xB6 }, { "sect", 0xA7 }, { "pound", 0xA3 }, { "yen", 0xA5 },
+};
+
+/* s points just after '&'. Returns the number of bytes consumed (through ';'), or 0. */
+static int Entity(const char *s, int n, uint32_t *cp)
+{
+    int i = 0;
+    while (i < n && i < 12 && s[i] != ';' && s[i] != ' ' && s[i] != '<' && s[i] != '&') i++;
+    if (i == 0 || i >= n || s[i] != ';') return 0;
+    if (s[0] == '#') {
+        uint32_t v = 0;
+        int j = 1, base = 10;
+        if (s[1] == 'x' || s[1] == 'X') { base = 16; j = 2; }
+        if (j >= i) return 0;
+        for (; j < i; j++) {
+            int d = s[j] >= '0' && s[j] <= '9' ? s[j] - '0' : (s[j] | 32) >= 'a' && (s[j] | 32) <= 'f' ? (s[j] | 32) - 'a' + 10 : 99;
+            if (d >= base) return 0;
+            v = v * (uint32_t)base + (uint32_t)d;
+        }
+        *cp = v ? v : '?';
+        return i + 1;
+    }
+    for (size_t e = 0; e < sizeof(Entities) / sizeof(Entities[0]); e++)
+        if ((int)strlen(Entities[e].name) == i && !strncmp(Entities[e].name, s, (size_t)i)) { *cp = Entities[e].cp; return i + 1; }
+    return 0;
+}
+
+static bool IsSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
+static char Lc(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+
+static bool PrefixCase(const char *s, int n, const char *lit)
+{
+    int l = (int)strlen(lit);
+    if (n < l) return false;
+    for (int i = 0; i < l; i++) if (Lc(s[i]) != lit[i]) return false;
+    return true;
+}
+
+/* Feeds raw text (outside tags). Entities are decoded, white space collapsed unless inside <pre>. */
+static void Text(const char *s, int n)
+{
+    if (SkipDepth || HideDepth) return;
+    for (int i = 0; i < n; i++) {
+        char c = s[i];
+        uint32_t cp = (uint8_t)c;
+        if (c == '&') {
+            uint32_t e;
+            int used = Entity(s + i + 1, n - i - 1, &e);
+            if (used) { i += used; cp = e; if (cp == 0xA0) cp = ' '; goto put; }
+        }
+        if (InTitle) {                                   /* <title> text goes to the window title only */
+            size_t l = strlen(Title);
+            if (IsSpace(c)) { if (l && Title[l - 1] != ' ' && l + 1 < sizeof(Title)) { Title[l] = ' '; Title[l + 1] = 0; } }
+            else if (l + 5 < sizeof(Title)) { Title[l] = c; Title[l + 1] = 0; }
+            continue;
+        }
+        if (IsSpace(c)) {
+            if (Pre) {
+                if (c == '\n') AddBreak(2, true);
+                else if (c == '\t') { for (int k = 0; k < 4; k++) WordPut(' '); }
+                else if (c != '\r') WordPut(' ');
+            } else { FlushWord(); PendingSpace = 1; }
+            continue;
+        }
+        if (c < 0) {                                     /* UTF-8 sequence: copy it through */
+            const char *p = s + i;
+            int need = (uint8_t)c >= 0xF0 ? 4 : (uint8_t)c >= 0xE0 ? 3 : (uint8_t)c >= 0xC0 ? 2 : 1;
+            if (i + need > n) need = n - i;
+            for (int k = 0; k < need; k++) { if (WordLen >= (int)sizeof(Word) - 2) FlushWord(); Word[WordLen++] = p[k]; }
+            i += need - 1;
+            continue;
+        }
+    put:
+        if (cp == ' ' && !Pre) { if (WordLen < (int)sizeof(Word) - 2) Word[WordLen++] = ' '; continue; }   /* &nbsp; stays inside the word */
+        WordPut(cp);
+    }
+}
+
+/* ---- tags ---------------------------------------------------------------------------------------- */
+
+/* Copies the value of attribute 'name' from the tag text [a, a+n) into out. */
+static bool Attr(const char *a, int n, const char *name, char *out, int cap)
+{
+    int nl = (int)strlen(name);
+    for (int i = 0; i < n; i++) {
+        bool boundary = i == 0 || IsSpace(a[i - 1]) || a[i - 1] == '"' || a[i - 1] == '\'';
+        if (!boundary || !PrefixCase(a + i, n - i, name)) continue;
+        int j = i + nl;
+        while (j < n && IsSpace(a[j])) j++;
+        if (j >= n || a[j] != '=') continue;
+        j++;
+        while (j < n && IsSpace(a[j])) j++;
+        char q = j < n && (a[j] == '"' || a[j] == '\'') ? a[j++] : 0;
+        int o = 0;
+        while (j < n && o < cap - 1 && (q ? a[j] != q : !IsSpace(a[j]) && a[j] != '>')) {
+            if (a[j] == '&') {
+                uint32_t cp;
+                int used = Entity(a + j + 1, n - j - 1, &cp);
+                if (used && cp < 0x80) { out[o++] = (char)cp; j += used + 1; continue; }
+            }
+            out[o++] = a[j++];
+        }
+        out[o] = 0;
+        return true;
+    }
+    return false;
+}
+
+static bool NameIs(const char *name, const char *list)
+{
+    int nl = (int)strlen(name);
+    const char *p = list;
+    while (*p) {
+        const char *e = p;
+        while (*e && *e != ' ') e++;
+        if ((int)(e - p) == nl && !strncmp(p, name, (size_t)nl)) return true;
+        p = *e ? e + 1 : e;
+    }
+    return false;
+}
+
+/* Elements that a page hides itself: style="display:none", the hidden attribute, a "hidden" class, aria-hidden. */
+static bool AttrHidden(const char *a, int n)
+{
+    char v[200];
+    if (Attr(a, n, "style", v, sizeof(v))) {
+        char c[200];
+        int o = 0;
+        for (const char *p = v; *p && o < 190; p++) if (*p != ' ') c[o++] = Lc(*p);
+        c[o] = 0;
+        if (strstr(c, "display:none") || strstr(c, "visibility:hidden")) return true;
+    }
+    if (Attr(a, n, "aria-hidden", v, sizeof(v)) && !strcmp(v, "true")) return true;
+    for (int i = 0; i + 6 <= n; i++)
+        if ((i == 0 || IsSpace(a[i - 1]) || a[i - 1] == '"' || a[i - 1] == '\'') && PrefixCase(a + i, n - i, "hidden") &&
+            (i + 6 >= n || IsSpace(a[i + 6]) || a[i + 6] == '>' || a[i + 6] == '/' || a[i + 6] == '='  || a[i + 6] == '"')) return true;
+    return false;
+}
+
+static void Tag(const char *name, bool closing, const char *attrs, int alen)
+{
+    FlushWord();                                  /* a tag ends the current word: styles apply per word */
+    if (NameIs(name, "script style noscript svg template")) {
+        if (closing) { if (SkipDepth > 0) SkipDepth--; }
+        else SkipDepth++;
+        return;
+    }
+    if (SkipDepth) return;
+
+    /* track nesting so that hidden elements can be skipped; tags that may be left unclosed do not count */
+    if (!NameIs(name, "br hr img input meta link area base col embed source track wbr param p li dt dd tr td th option body html head thead tbody tfoot")) {
+        if (closing) { if (HideDepth && Depth == HideDepth) HideDepth = 0; if (Depth > 0) Depth--; }
+        else { Depth++; if (!HideDepth && AttrHidden(attrs, alen)) HideDepth = Depth; }
+    } else if (!closing && !HideDepth && AttrHidden(attrs, alen) && !NameIs(name, "body html head")) {
+        return;                                         /* a hidden void or optional-close element: just drop it */
+    }
+    if (HideDepth) return;
+
+    if (!strcmp(name, "title")) { InTitle = !closing; if (!closing) Title[0] = 0; return; }
+    if (!strcmp(name, "br")) { AddBreak(2, true); return; }
+    if (!strcmp(name, "hr")) {
+        AddBreak(0, false);
+        AddItem(K_HR);
+        AddBreak(0, false);
+        return;
+    }
+    if (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && !name[2]) {
+        AddBreak(1, false);
+        Head = closing ? 0 : name[1] - '0';
+        return;
+    }
+    if (!strcmp(name, "p")) { AddBreak(1, false); return; }
+    if (NameIs(name, "div section article header footer nav main aside form fieldset table tbody thead tfoot tr dd dt address figure figcaption details summary center body html")) {
+        AddBreak(0, false);
+        return;
+    }
+    if (!strcmp(name, "blockquote")) {
+        AddBreak(1, false);
+        Indent += closing ? -28 : 28;
+        if (Indent < 0) Indent = 0;
+        return;
+    }
+    if (!strcmp(name, "ul") || !strcmp(name, "ol")) {
+        AddBreak(ListDepth == 0 ? 1 : 0, false);
+        if (closing) { if (ListDepth > 0) { ListDepth--; Indent -= 26; if (Indent < 0) Indent = 0; } }
+        else if (ListDepth < 8) { ListOrdered[ListDepth] = name[0] == 'o'; ListCount[ListDepth] = 0; ListDepth++; Indent += 26; }
+        return;
+    }
+    if (!strcmp(name, "li")) {
+        if (closing) return;
+        AddBreak(0, false);
+        ITEM *it = AddItem(K_BULLET);
+        if (it) {
+            char label[16];
+            if (ListDepth > 0 && ListOrdered[ListDepth - 1]) RtlFormat(label, sizeof(label), "%d.", ++ListCount[ListDepth - 1]);
+            else strlcpy(label, "\xE2\x80\xA2", sizeof(label));
+            char *p = PoolAdd(label, (int)strlen(label));
+            if (p) it->off = (uint32_t)(p - Pool); else NItems--;
+        }
+        return;
+    }
+    if (!strcmp(name, "pre")) {
+        AddBreak(1, false);
+        Pre = closing ? 0 : 1;
+        return;
+    }
+    if (NameIs(name, "b strong th")) { Bold += closing ? -1 : 1; if (Bold < 0) Bold = 0; if (!closing && name[0] == 't') PendingSpace = 1; return; }
+    if (NameIs(name, "code tt kbd samp")) { Mono += closing ? -1 : 1; if (Mono < 0) Mono = 0; return; }
+    if (!strcmp(name, "td")) { FlushWord(); PendingSpace = 1; return; }
+    if (!strcmp(name, "a")) {
+        FlushWord();
+        if (closing) { LinkCur = -1; return; }
+        char href[MAX_URL];
+        if (NLinks < MAX_LINKS && Attr(attrs, alen, "href", href, sizeof(href))) {
+            char *p = PoolAdd(href, (int)strlen(href));
+            if (p) { LinkOff[NLinks] = (uint32_t)(p - Pool); LinkCur = NLinks++; }
+        }
+        return;
+    }
+    if (!strcmp(name, "img") && !closing) {
+        char alt[96];
+        if (Attr(attrs, alen, "alt", alt, sizeof(alt)) && alt[0]) {
+            FlushWord();
+            WordPut('[');
+            Text(alt, (int)strlen(alt));
+            WordPut(']');
+            FlushWord();
+        }
+        return;
+    }
+}
+
+static void ParseReset(void)
+{
+    NItems = 0; PoolLen = 0; NLinks = 0; NBoxes = 0; DocH = 0;
+    Bold = Mono = Pre = Head = Indent = ListDepth = SkipDepth = InTitle = Depth = HideDepth = 0;
+    LinkCur = -1; PendingSpace = 0; WordLen = 0;
+    Title[0] = 0;
+}
+
+static void ParseHtml(const char *h, int n)
+{
+    ParseReset();
+    int i = 0;
+    while (i < n && NItems < MAX_ITEMS - 4) {
+        if (h[i] != '<') {
+            int j = i;
+            while (j < n && h[j] != '<') j++;
+            Text(h + i, j - i);
+            i = j;
+            continue;
+        }
+        if (i + 3 < n && !strncmp(h + i, "<!--", 4)) {
+            int j = i + 4;
+            while (j + 2 < n && strncmp(h + j, "-->", 3)) j++;
+            i = j + 3;
+            continue;
+        }
+        if (i + 1 < n && (h[i + 1] == '!' || h[i + 1] == '?')) {
+            while (i < n && h[i] != '>') i++;
+            i++;
+            continue;
+        }
+        bool closing = i + 1 < n && h[i + 1] == '/';
+        int ns = i + 1 + (closing ? 1 : 0);
+        if (ns >= n || !((h[ns] | 32) >= 'a' && (h[ns] | 32) <= 'z')) { Text("<", 1); i++; continue; }
+        char name[16];
+        int nl = 0, j = ns;
+        while (j < n && !IsSpace(h[j]) && h[j] != '>' && h[j] != '/') { if (nl < 15) name[nl++] = Lc(h[j]); j++; }
+        name[nl] = 0;
+        int as = j;
+        char q = 0;
+        while (j < n && (q || h[j] != '>')) {              /* find the end of the tag, honouring quotes */
+            if (q) { if (h[j] == q) q = 0; }
+            else if (h[j] == '"' || h[j] == '\'') q = h[j];
+            j++;
+        }
+        Tag(name, closing, h + as, j - as);
+        i = j + 1;
+        if (!closing && SkipDepth && NameIs(name, "script style")) {   /* raw text elements: jump to the end tag */
+            char endtag[16];
+            RtlFormat(endtag, sizeof(endtag), "</%s", name);
+            while (i < n && !PrefixCase(h + i, n - i, endtag)) i++;
+        }
+    }
+    FlushWord();
+}
+
+/* ---- layout -------------------------------------------------------------------------------------- */
+
+static GUI_WINDOW *Win;
+
+static FONT *ItemFont(const ITEM *it)
+{
+    if (it->level == 1) return gfx_font(FONT_UI_XL);
+    if (it->level == 2) return gfx_font(FONT_UI_H);
+    if (it->style & S_BOLD) return gfx_font(FONT_UI_B);
+    return gfx_font(FONT_UI);
+}
+
+static int PageLeft(void)
+{
+    int w = Win->w - 14;
+    return w > 900 ? (w - 860) / 2 : 20;
+}
+static int PageWidth(void)
+{
+    int w = Win->w - 14 - 2 * PageLeft();
+    return w < 120 ? 120 : w;
+}
+
+static int LineStart, LineY, LineH;
+static bool LineHas;
+static int CurX;
+
+static void FinishLine(void)
+{
+    if (!LineHas) return;
+    for (int b = LineStart; b < NBoxes; b++) Boxes[b].y = LineY + LineH - Boxes[b].h;
+    LineY += LineH;
+    LineStart = NBoxes;
+    LineH = 0;
+    LineHas = false;
+}
+
+static void AddBox(int x, int w, int h, int item)
+{
+    if (NBoxes >= MAX_ITEMS + 2000) return;
+    BOX *b = &Boxes[NBoxes++];
+    b->x = x; b->w = w; b->h = h; b->item = item; b->y = 0;
+    if (h > LineH) LineH = h;
+    LineHas = true;
+}
+
+static void Relayout(void)
+{
+    NBoxes = 0;
+    LineStart = 0; LineY = 0; LineH = 0; LineHas = false; CurX = 0;
+    int W = PageWidth();
+    FONT *f0 = gfx_font(FONT_UI);
+    bool line_text = false;
+    for (int i = 0; i < NItems; i++) {
+        ITEM *it = &Items[i];
+        switch (it->kind) {
+        case K_BREAK:
+            if (it->level == 2 && !LineHas) LineY += 22;
+            FinishLine();
+            if (it->level == 1) LineY += 10;
+            CurX = 0; line_text = false;
+            break;
+        case K_HR:
+            FinishLine();
+            LineY += 8;
+            if (NBoxes < MAX_ITEMS + 2000) {
+                BOX *b = &Boxes[NBoxes++];
+                b->x = it->indent; b->y = LineY; b->w = W - it->indent; b->h = 1; b->item = i;
+            }
+            LineY += 10;
+            LineStart = NBoxes;
+            CurX = 0; line_text = false;
+            break;
+        case K_BULLET: {
+            FinishLine();
+            int bw = gfx_text_wf(f0, Pool + it->off);
+            AddBox(it->indent - bw - 8, bw, 24, i);
+            CurX = it->indent; line_text = false;
+            break;
+        }
+        case K_WORD: {
+            FONT *f = (it->style & S_MONO) ? 0 : ItemFont(it);
+            const char *t = Pool + it->off;
+            int w = f ? gfx_text_wf(f, t) : gfx_text_w(t);
+            int h = (f ? font_height(f) : FONT_CH_H) + 6;
+            int sp = (it->space && line_text) ? (f ? gfx_text_wf(f, " ") : FONT_CH_W) : 0;
+            if (!line_text) CurX = it->indent;
+            else if (!Pre && CurX + sp + w > W && LineHas) { FinishLine(); sp = 0; CurX = it->indent; line_text = false; }
+            if (Pre && !(it->style & S_MONO)) { }
+            AddBox(CurX + sp, w, h, i);
+            CurX += sp + w;
+            line_text = true;
+            break;
+        }
+        }
+    }
+    FinishLine();
+    DocH = LineY + 8;
+}
+
+/* ---- scrolling ----------------------------------------------------------------------------------- */
+
+static int Scroll, Target;
+
+static int ViewH(void) { return Win->h - TOP_H - STATUS_H; }
+static int MaxScroll(void) { int m = DocH + 24 - ViewH(); return m > 0 ? m : 0; }
+static void ClampScroll(void) { if (Target > MaxScroll()) Target = MaxScroll(); if (Target < 0) Target = 0; }
+
+/* ---- URLs ---------------------------------------------------------------------------------------- */
+
+typedef struct URL { char host[128]; int port; char path[MAX_URL]; bool https; } URL;
+
+static bool ParseUrl(const char *s, URL *u)
+{
+    memset(u, 0, sizeof(*u));
+    if (!strncmp(s, "http://", 7)) { s += 7; u->port = 80; }
+    else if (!strncmp(s, "https://", 8)) { s += 8; u->port = 443; u->https = true; }
+    else return false;
+    int i = 0;
+    while (*s && *s != '/' && *s != ':' && *s != '?' && *s != '#' && i < (int)sizeof(u->host) - 1) u->host[i++] = *s++;
+    u->host[i] = 0;
+    if (*s == ':') {
+        s++;
+        int p = 0;
+        while (*s >= '0' && *s <= '9') p = p * 10 + (*s++ - '0');
+        if (p > 0 && p < 65536) u->port = p;
+    }
+    int o = 0;
+    if (*s != '/') u->path[o++] = '/';
+    while (*s && *s != '#' && o < (int)sizeof(u->path) - 1) u->path[o++] = *s++;
+    u->path[o] = 0;
+    return u->host[0] != 0;
+}
+
+static void BuildUrl(const URL *u, char *out, size_t cap)
+{
+    int def = u->https ? 443 : 80;
+    if (u->port == def) RtlFormat(out, cap, "%s://%s%s", u->https ? "https" : "http", u->host, u->path);
+    else RtlFormat(out, cap, "%s://%s:%d%s", u->https ? "https" : "http", u->host, u->port, u->path);
+}
+
+static void NormalizePath(char *p)
+{
+    char out[MAX_URL];
+    int o = 0;
+    const char *s = p;
+    const char *q = strchr(p, '?');
+    int plen = q ? (int)(q - p) : (int)strlen(p);
+    int i = 0;
+    while (i < plen && o < MAX_URL - 2) {
+        if (s[i] == '/' && i + 2 < plen + 1 && s[i + 1] == '.' && (i + 2 >= plen || s[i + 2] == '/')) { i += 2; if (i >= plen) out[o++] = '/'; continue; }
+        if (s[i] == '/' && s[i + 1] == '.' && s[i + 2] == '.' && (i + 3 >= plen || s[i + 3] == '/')) {
+            if (o > 0) o--;
+            while (o > 0 && out[o - 1] != '/') o--;
+            if (o > 0) o--;
+            i += 3;
+            if (i >= plen) out[o++] = '/';
+            continue;
+        }
+        out[o++] = s[i++];
+    }
+    if (o == 0) out[o++] = '/';
+    if (q) { int l = (int)strlen(q); if (o + l < MAX_URL) { memcpy(out + o, q, (size_t)l); o += l; } }
+    out[o] = 0;
+    strlcpy(p, out, MAX_URL);
+}
+
+/* Resolves href against base. Returns false for links that go nowhere (fragments, mailto:, javascript:). */
+static bool Resolve(const char *base, const char *href, char *out, size_t cap)
+{
+    while (IsSpace(*href)) href++;
+    if (!*href || *href == '#') return false;
+    if (PrefixCase(href, (int)strlen(href), "mailto:") || PrefixCase(href, (int)strlen(href), "javascript:") ||
+        PrefixCase(href, (int)strlen(href), "tel:") || PrefixCase(href, (int)strlen(href), "data:")) return false;
+    URL b;
+    if (PrefixCase(href, (int)strlen(href), "http://") || PrefixCase(href, (int)strlen(href), "https://")) {
+        URL u;
+        if (!ParseUrl(href, &u)) return false;
+        NormalizePath(u.path);
+        BuildUrl(&u, out, cap);
+        return true;
+    }
+    if (!ParseUrl(base, &b)) return false;
+    URL u = b;
+    if (href[0] == '/' && href[1] == '/') {
+        char tmp[MAX_URL];
+        RtlFormat(tmp, sizeof(tmp), "%s:%s", b.https ? "https" : "http", href);
+        if (!ParseUrl(tmp, &u)) return false;
+    } else if (href[0] == '/') {
+        strlcpy(u.path, href, sizeof(u.path));
+    } else if (href[0] == '?') {
+        char *q = strchr(u.path, '?');
+        if (q) *q = 0;
+        strlcat(u.path, href, sizeof(u.path));
+    } else {
+        char dir[MAX_URL];
+        strlcpy(dir, b.path, sizeof(dir));
+        char *q = strchr(dir, '?');
+        if (q) *q = 0;
+        char *sl = strrchr(dir, '/');
+        if (sl) sl[1] = 0;
+        RtlFormat(u.path, sizeof(u.path), "%s%s", dir, href);
+    }
+    char *hash = strchr(u.path, '#');
+    if (hash) *hash = 0;
+    NormalizePath(u.path);
+    BuildUrl(&u, out, cap);
+    return true;
+}
+
+/* ---- browser state ------------------------------------------------------------------------------- */
+
+typedef struct HIST { char url[MAX_URL]; int scroll; } HIST;
+
+static HIST History[MAX_HIST];
+static int HistN, HistPos = -1;
+static char Cur[MAX_URL];
+static char UrlText[MAX_URL];
+static bool UrlFocus, UrlSel;
+static int HoverBtn = -1, HoverLink = -1;
+static uint32_t Prev;
+static char Status[160];
+static bool Loading;
+
+#define SetStatus(...) RtlFormat(Status, sizeof(Status), __VA_ARGS__)
+
+static void SetTitle(void)
+{
+    char t[160];
+    RtlFormat(t, sizeof(t), "%s - Browser", Title[0] ? Title : Cur);
+    gui_set_title(Win, t);
+}
+
+static const char *HomeHtml =
+    "<html><head><title>Vivid Browser</title></head><body>"
+    "<h1>Welcome to Vivid</h1>"
+    "<p>This is the Vivid web browser. It speaks HTTP and HTTPS (TLS 1.2, X25519 + AES-GCM) over the e1000 "
+    "network stack of the <b>static</b> kernel and renders a useful subset of HTML: headings, paragraphs, "
+    "lists, links, preformatted text. There is no JavaScript and no image decoding. HTTPS connections are "
+    "encrypted but the server certificate is <b>not verified</b>.</p>"
+    "<h2>Pages to try</h2>"
+    "<ul>"
+    "<li><a href=\"http://example.com/\">example.com</a> - the classic example page</li>"
+    "<li><a href=\"http://info.cern.ch/\">info.cern.ch</a> - the first website, as it was</li>"
+    "<li><a href=\"http://neverssl.com/\">neverssl.com</a> - a plain HTTP page that is easy to load</li>"
+    "<li><a href=\"http://httpforever.com/\">httpforever.com</a> - more plain HTTP</li>"
+    "<li><a href=\"http://textfiles.com/\">textfiles.com</a> - old text files</li>"
+    "<li><a href=\"https://example.com/\">https://example.com</a> - the same page over TLS</li>"
+    "<li><a href=\"https://en.wikipedia.org/wiki/Special:Random\">Wikipedia</a> - a random article over HTTPS</li>"
+    "</ul>"
+    "<h2>Keys</h2>"
+    "<ul><li>Ctrl+L - address bar</li><li>F5 - reload</li><li>Alt+Left / Backspace - back</li>"
+    "<li>Up, Down, PgUp, PgDn, Home, End, mouse wheel - scroll</li></ul>"
+    "<hr><p>Type an address such as <code>example.com</code> in the bar above and press Enter.</p>"
+    "</body></html>";
+
+static void ShowHtml(const char *html, int n)
+{
+    ParseHtml(html, n);
+    Relayout();
+    Scroll = Target = 0;
+    HoverLink = -1;
+    SetTitle();
+}
+
+static void ShowPlain(const char *text, int n)
+{
+    ParseReset();
+    Pre = 1;
+    Text(text, n);
+    FlushWord();
+    Relayout();
+    Scroll = Target = 0;
+    HoverLink = -1;
+    SetTitle();
+}
+
+static void ShowError(const char *head, const char *detail, const char *url)
+{
+    char html[1024], esc[MAX_URL];
+    int o = 0;
+    for (const char *p = url; *p && o < (int)sizeof(esc) - 6; p++) {
+        if (*p == '<') { memcpy(esc + o, "&lt;", 4); o += 4; }
+        else if (*p == '&') { memcpy(esc + o, "&amp;", 5); o += 5; }
+        else esc[o++] = *p;
+    }
+    esc[o] = 0;
+    RtlFormat(html, sizeof(html),
+              "<html><head><title>%s</title></head><body><h1>%s</h1><p>%s</p><p><code>%s</code></p>"
+              "<p><a href=\"about:home\">Go to the start page</a></p></body></html>", head, head, detail, esc);
+    ShowHtml(html, (int)strlen(html));
+    Loading = false;
+    SetStatus("%s", head);
+}
+
+/* ---- network ------------------------------------------------------------------------------------- */
+
+static int Sock = -1;
+static TLS *Tls;                    /* set while an https:// page is being fetched */
+static uint8_t *Buf;
+static size_t BufLen, BufCap;
+static int HdrEnd;                 /* offset of the body, 0 until the headers are complete */
+static int Redirects;
+static uint64_t LastData;
+
+static void CloseSock(void)
+{
+    if (Tls) tls_close(Tls);
+    Tls = 0;
+    if (Sock >= 0) u_sclose(Sock);
+    Sock = -1;
+}
+
+static void AbortLoad(void)
+{
+    CloseSock();
+    Loading = false;
+}
+
+static int FindHeaderEnd(void)
+{
+    for (size_t i = 3; i < BufLen; i++)
+        if (Buf[i] == '\n' && Buf[i - 1] == '\r' && Buf[i - 2] == '\n' && Buf[i - 3] == '\r') return (int)i + 1;
+    return 0;
+}
+
+/* Value of a response header (case-insensitive name incl. colon), or false. */
+static bool HeaderGet(const char *name, char *out, int cap)
+{
+    int nl = (int)strlen(name);
+    int i = 0;
+    while (i < HdrEnd) {
+        int e = i;
+        while (e < HdrEnd && Buf[e] != '\r') e++;
+        if (e - i > nl && PrefixCase((const char *)Buf + i, e - i, name)) {
+            int j = i + nl;
+            while (j < e && (Buf[j] == ' ' || Buf[j] == '\t')) j++;
+            int o = 0;
+            while (j < e && o < cap - 1) out[o++] = (char)Buf[j++];
+            out[o] = 0;
+            return true;
+        }
+        i = e + 2;
+    }
+    return false;
+}
+
+static int ParseInt(const char *s)
+{
+    int v = 0;
+    while (*s == ' ') s++;
+    while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+    return v;
+}
+
+static void StartLoad(const char *url);
+
+static void Finish(void)
+{
+    CloseSock();
+    if (!HdrEnd) HdrEnd = FindHeaderEnd();
+    if (!HdrEnd) { ShowError("Invalid response", "The server did not send a valid HTTP response.", Cur); return; }
+
+    int status = 0;
+    if (BufLen > 12 && !strncmp((char *)Buf, "HTTP/", 5)) status = ParseInt((char *)Buf + 9);
+
+    char val[MAX_URL];
+    if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && HeaderGet("location:", val, sizeof(val))) {
+        char next[MAX_URL];
+        if (Redirects++ < 6 && Resolve(Cur, val, next, sizeof(next))) {
+            if (HistPos >= 0) strlcpy(History[HistPos].url, next, sizeof(History[0].url));
+            StartLoad(next);
+            return;
+        }
+        ShowError("Too many redirects", "The page keeps redirecting.", Cur);
+        return;
+    }
+
+    /* body (chunked or plain) */
+    uint8_t *body = Buf + HdrEnd;
+    size_t blen = BufLen - (size_t)HdrEnd;
+    char te[64] = "";
+    HeaderGet("transfer-encoding:", te, sizeof(te));
+    if (PrefixCase(te, (int)strlen(te), "chunked")) {
+        size_t o = 0, i = 0;
+        while (i < blen) {
+            size_t sz = 0;
+            while (i < blen && Buf[HdrEnd + i] != '\r' && Buf[HdrEnd + i] != ';') {
+                char c = (char)Lc((char)Buf[HdrEnd + i]);
+                int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+                if (d >= 0) sz = sz * 16 + (size_t)d;
+                i++;
+            }
+            while (i < blen && Buf[HdrEnd + i] != '\n') i++;
+            i++;
+            if (sz == 0 || i >= blen) break;
+            if (i + sz > blen) sz = blen - i;
+            memmove(body + o, body + i, sz);
+            o += sz;
+            i += sz + 2;
+        }
+        blen = o;
+    }
+
+    char ctype[96] = "text/html";
+    HeaderGet("content-type:", ctype, sizeof(ctype));
+    bool html = PrefixCase(ctype, (int)strlen(ctype), "text/html") || PrefixCase(ctype, (int)strlen(ctype), "application/xhtml");
+    bool plain = PrefixCase(ctype, (int)strlen(ctype), "text/");
+    bool latin = false;
+    for (char *p = ctype; *p; p++) *p = Lc(*p);
+    if (strstr(ctype, "iso-8859-1") || strstr(ctype, "windows-125")) latin = true;
+
+    if (latin) {                                                   /* widen Latin-1 to UTF-8 so the renderer sees one encoding */
+        uint8_t *w = malloc(blen * 2 + 1);
+        if (w) {
+            size_t o = 0;
+            for (size_t i = 0; i < blen; i++) {
+                if (body[i] < 0x80) w[o++] = body[i];
+                else { w[o++] = (uint8_t)(0xC0 | (body[i] >> 6)); w[o++] = (uint8_t)(0x80 | (body[i] & 0x3F)); }
+            }
+            free(Buf);
+            Buf = w; BufCap = blen * 2 + 1; body = Buf; blen = o;
+        }
+    }
+
+    strlcpy(BaseUrl, Cur, sizeof(BaseUrl));
+    Loading = false;
+    if (html || (plain && blen > 15 && strstr((char *)body, "<html")) ) ShowHtml((char *)body, (int)blen);
+    else if (plain) ShowPlain((char *)body, (int)blen);
+    else {
+        char d[160];
+        RtlFormat(d, sizeof(d), "This browser cannot display content of type %s (%d bytes).", ctype, (int)blen);
+        ShowError("Cannot display this content", d, Cur);
+    }
+    if (HistPos >= 0 && History[HistPos].scroll) { Target = Scroll = History[HistPos].scroll; ClampScroll(); Scroll = Target; }
+    if (!Title[0]) {
+        URL u;
+        if (ParseUrl(Cur, &u)) strlcpy(Title, u.host, sizeof(Title));
+        SetTitle();
+    }
+    SetStatus("Done (%d bytes)%s", (int)BufLen, status >= 400 ? "  -  server answered with an error" : "");
+}
+
+static void Draw(void);
+
+static void StartLoad(const char *url)
+{
+    AbortLoad();
+    strlcpy(Cur, url, sizeof(Cur));
+    strlcpy(UrlText, url, sizeof(UrlText));
+    UrlSel = false;
+    if (!strcmp(url, "about:home")) {
+        strlcpy(Cur, "about:home", sizeof(Cur));
+        strlcpy(UrlText, "about:home", sizeof(UrlText));
+        ShowHtml(HomeHtml, (int)strlen(HomeHtml));
+        SetStatus("Start page");
+        return;
+    }
+    URL u;
+    if (!ParseUrl(url, &u)) { ShowError("Invalid address", "Only http:// addresses can be opened.", url); return; }
+    Loading = true;
+    SetStatus("Resolving %s...", u.host);
+    Draw();
+    uint32_t ip = 0;
+    if (u_resolve(u.host, &ip) < 0) {
+        ShowError("Cannot find the server", "The host name could not be resolved. Check the address and the network connection.", url);
+        return;
+    }
+    SetStatus("Connecting to %s...", u.host);
+    Draw();
+    Sock = u_connect(ip, u.port);
+    if (Sock < 0) { ShowError("Cannot connect", "The server did not accept the connection.", url); return; }
+    if (u.https) {
+        SetStatus("Securing the connection to %s...", u.host);
+        Draw();
+        Tls = tls_connect(Sock, u.host);
+        if (!Tls) {
+            char d[200];
+            RtlFormat(d, sizeof(d), "The TLS handshake failed: %s.", tls_error());
+            CloseSock();
+            ShowError("Secure connection failed", d, url);
+            return;
+        }
+    }
+
+    char req[MAX_URL + 400];
+    int n = RtlFormat(req, sizeof(req),
+                      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (Vivid) VividBrowser/0.1\r\n"
+                      "Accept: text/html,text/plain;q=0.9,*/*;q=0.5\r\nAccept-Encoding: identity\r\n"
+                      "Accept-Language: en\r\nConnection: close\r\n\r\n", u.path, u.host);
+    if ((Tls ? tls_send(Tls, req, (size_t)n) : u_send(Sock, req, (size_t)n)) < 0) { ShowError("Connection lost", "The request could not be sent.", url); CloseSock(); return; }
+    BufLen = 0; HdrEnd = 0;
+    LastData = u_ticks();
+    SetStatus("Waiting for %s...", u.host);
+}
+
+static void Step(void)
+{
+    if (Sock < 0) return;
+    if (!Buf) { BufCap = 64 * 1024; Buf = malloc(BufCap); if (!Buf) { ShowError("Out of memory", "", Cur); return; } }
+    uint8_t tmp[4096];
+    for (int rounds = 0; rounds < 24; rounds++) {
+        long n = Tls ? tls_recv(Tls, tmp, sizeof(tmp), rounds ? 0 : 10) : u_recv(Sock, tmp, sizeof(tmp), rounds ? 0 : 10);
+        if (n > 0) {
+            if (BufLen + (size_t)n + 1 > BufCap) {
+                size_t nc = BufCap * 2;
+                if (nc > MAX_BODY + 65536) { Finish(); return; }
+                uint8_t *nb = realloc(Buf, nc);
+                if (!nb) { Finish(); return; }
+                Buf = nb; BufCap = nc;
+            }
+            memcpy(Buf + BufLen, tmp, (size_t)n);
+            BufLen += (size_t)n;
+            Buf[BufLen] = 0;
+            LastData = u_ticks();
+            if (!HdrEnd) HdrEnd = FindHeaderEnd();
+            if (HdrEnd) {
+                char cl[24];
+                char te[32] = "";
+                HeaderGet("transfer-encoding:", te, sizeof(te));
+                if (!te[0] && HeaderGet("content-length:", cl, sizeof(cl)) && BufLen - (size_t)HdrEnd >= (size_t)ParseInt(cl)) { Finish(); return; }
+                if (PrefixCase(te, (int)strlen(te), "chunked") && BufLen >= 5 && !memcmp(Buf + BufLen - 5, "0\r\n\r\n", 5)) { Finish(); return; }
+            }
+            SetStatus("Receiving data... %d KB", (int)(BufLen / 1024));
+        } else if (n == 0) { Finish(); return; }
+        else if (n == ST_END) {
+            if (u_ticks() - LastData > 20000) {
+                if (BufLen) Finish(); else { CloseSock(); ShowError("The server took too long to respond", "No data arrived for 20 seconds.", Cur); }
+            }
+            return;
+        } else {
+            if (BufLen) Finish(); else { CloseSock(); ShowError("Connection error", "The connection was lost.", Cur); }
+            return;
+        }
+    }
+}
+
+/* ---- navigation ---------------------------------------------------------------------------------- */
+
+static void Go(const char *input, bool push)
+{
+    char url[MAX_URL];
+    int o = 0;
+    while (IsSpace(*input)) input++;
+    for (; *input && o < (int)sizeof(url) - 2; input++) url[o++] = *input;
+    while (o > 0 && IsSpace(url[o - 1])) o--;
+    url[o] = 0;
+    if (!o) return;
+    if (strcmp(url, "about:home") && !strstr(url, "://")) {
+        char tmp[MAX_URL];
+        RtlFormat(tmp, sizeof(tmp), "http://%s", url);
+        strlcpy(url, tmp, sizeof(url));
+    }
+    URL u;
+    if (ParseUrl(url, &u)) { NormalizePath(u.path); BuildUrl(&u, url, sizeof(url)); }
+
+    if (push) {
+        if (HistPos >= 0) History[HistPos].scroll = Target;
+        HistN = HistPos + 1;
+        if (HistN >= MAX_HIST) { memmove(&History[0], &History[1], sizeof(HIST) * (MAX_HIST - 1)); HistN = MAX_HIST - 1; }
+        strlcpy(History[HistN].url, url, sizeof(History[0].url));
+        History[HistN].scroll = 0;
+        HistPos = HistN++;
+    }
+    Redirects = 0;
+    UrlFocus = false;
+    StartLoad(url);
+}
+
+static void Back(void)
+{
+    if (HistPos <= 0) return;
+    History[HistPos].scroll = Target;
+    HistPos--;
+    Redirects = 0;
+    StartLoad(History[HistPos].url);
+}
+
+static void Forward(void)
+{
+    if (HistPos + 1 >= HistN) return;
+    History[HistPos].scroll = Target;
+    HistPos++;
+    Redirects = 0;
+    StartLoad(History[HistPos].url);
+}
+
+static void Reload(void)
+{
+    if (Loading) { AbortLoad(); SetStatus("Stopped"); return; }
+    if (HistPos >= 0) { History[HistPos].scroll = Target; Redirects = 0; StartLoad(History[HistPos].url); }
+}
+
+/* ---- drawing ------------------------------------------------------------------------------------- */
+
+static const char *LinkUrl(int link, char *out, size_t cap)
+{
+    if (link < 0) return 0;
+    if (!Resolve(BaseUrl, Pool + LinkOff[link], out, cap)) {
+        strlcpy(out, Pool + LinkOff[link], cap);
+    }
+    return out;
+}
+
+static int PageTop(void) { return TOP_H + 8; }
+
+static void DrawPage(CANVAS *c)
+{
+    int vh = ViewH();
+    int left = PageLeft();
+    int py = PageTop() - Scroll;
+    uint32_t hi = Th.accent;
+    for (int b = 0; b < NBoxes; b++) {
+        BOX *bx = &Boxes[b];
+        int y = py + bx->y;
+        if (y + bx->h < TOP_H || y > TOP_H + vh + 8) continue;
+        ITEM *it = &Items[bx->item];
+        int x = left + bx->x;
+        if (it->kind == K_HR) { gfx_fill(c, x, y, bx->w, 1, Th.border); continue; }
+        if (it->kind == K_BULLET) { gfx_text_f(c, gfx_font(FONT_UI), x, y + 2, Pool + it->off, Th.text2, 255); continue; }
+        const char *t = Pool + it->off;
+        bool link = it->link >= 0;
+        bool hover = link && it->link == HoverLink;
+        uint32_t col = link ? (hover ? Th.accent_hover : hi) : Th.text;
+        if (it->style & S_MONO) {
+            if (!link) col = Th.text2;
+            gfx_text(c, x, y + 3, t, col, -1);
+        } else {
+            FONT *f = ItemFont(it);
+            gfx_text_f(c, f, x, y + 3, t, col, 255);
+        }
+        if (link) {                                          /* underline, bridging the gap to the next word of the same link */
+            int uw = bx->w;
+            if (b + 1 < NBoxes && Items[Boxes[b + 1].item].link == it->link && Boxes[b + 1].y == bx->y && Boxes[b + 1].x > bx->x)
+                uw = Boxes[b + 1].x - bx->x;
+            gfx_fill_a(c, x, y + bx->h - 2, uw, 1, col, hover ? 255 : 120);
+        }
+    }
+}
+
+static const int BtnX[4] = { 8, 46, 84, 122 };
+
+static void DrawToolbar(CANVAS *c)
+{
+    FONT *f = gfx_font(FONT_UI), *fs = gfx_font(FONT_UI_S);
+    gfx_fill(c, 0, 0, Win->w, TOP_H, Th.bg);
+    gfx_hline(c, 0, TOP_H - 1, Win->w, Th.border);
+    int icons[4] = { ICON_ARROW_L, ICON_ARROW_R, Loading ? ICON_CLOSE : ICON_RELOAD, ICON_HOME };
+    bool enabled[4] = { HistPos > 0, HistPos + 1 < HistN, true, true };
+    for (int i = 0; i < 4; i++) {
+        if (HoverBtn == i && enabled[i]) gfx_round_fill(c, BtnX[i], 8, 34, 32, 4, Th.hover, 255);
+        ui_icon(c, icons[i], BtnX[i] + 17, 24, 18, enabled[i] ? Th.text : Th.text3);
+    }
+    int fx = 164, fw = Win->w - fx - 12;
+    gfx_round_fill(c, fx, 7, fw, 34, 17, Th.surface, 255);
+    gfx_round_outline(c, fx, 7, fw, 34, 17, UrlFocus ? Th.accent : Th.border, 255);
+    ui_icon(c, ICON_G_GLOBE, fx + 20, 24, 16, Th.text2);
+    int tx = fx + 38, tw = fw - 54;
+    bool plain = !strncmp(Cur, "http://", 7), tls = !strncmp(Cur, "https://", 8);
+    if (!UrlFocus && (plain || tls)) {         /* plain HTTP is unencrypted; HTTPS here is encrypted but the server is not verified */
+        const char *tag = plain ? "Not secure" : "Encrypted, not verified";
+        int cw = gfx_text_wf(fs, tag);
+        gfx_text_f(c, fs, tx, 24 - font_height(fs) / 2, tag, Th.text3, 255);
+        gfx_vline(c, tx + cw + 8, 14, 20, Th.border);
+        tx += cw + 18; tw -= cw + 18;
+    }
+    if (UrlSel && UrlFocus) {
+        int w = gfx_text_wf(f, UrlText);
+        if (w > tw) w = tw;
+        gfx_round_fill(c, tx - 2, 13, w + 4, 22, 3, Th.accent, 90);
+    }
+    const char *show = UrlText;
+    char fit[MAX_URL];
+    if (gfx_text_wf(f, show) > tw) {                         /* keep the end visible while typing, the start otherwise */
+        if (UrlFocus) {
+            size_t l = strlen(UrlText), s = 0;
+            while (s < l && gfx_text_wf(f, UrlText + s) > tw) s++;
+            show = UrlText + s;
+        } else { gfx_text_fit(f, UrlText, tw, fit, sizeof(fit)); show = fit; }
+    }
+    int adv = gfx_text_f(c, f, tx, 24 - font_height(f) / 2, show, Th.text, 255);
+    if (UrlFocus && !UrlSel) gfx_fill(c, tx + (adv > 0 && adv < tw ? adv : gfx_text_wf(f, show)) + 1, 14, 2, 20, Th.accent);
+
+    if (Loading) {                                             /* indeterminate progress bar */
+        int span = Win->w / 3;
+        int pos = (int)((u_ticks() * 2) % (uint64_t)(Win->w + span)) - span;
+        gfx_fill(c, 0, TOP_H - 3, Win->w, 2, Th.layer);
+        int x0 = pos < 0 ? 0 : pos, x1 = pos + span > Win->w ? Win->w : pos + span;
+        if (x1 > x0) gfx_fill(c, x0, TOP_H - 3, x1 - x0, 2, Th.accent);
+    }
+}
+
+static void DrawStatus(CANVAS *c)
+{
+    FONT *fs = gfx_font(FONT_UI_S);
+    gfx_fill(c, 0, Win->h - STATUS_H, Win->w, STATUS_H, Th.bg);
+    gfx_hline(c, 0, Win->h - STATUS_H, Win->w, Th.border);
+    char buf[MAX_URL], fit[MAX_URL];
+    const char *s = Status;
+    if (HoverLink >= 0 && LinkUrl(HoverLink, buf, sizeof(buf))) s = buf;
+    gfx_text_fit(fs, s, Win->w - 28, fit, sizeof(fit));
+    gfx_text_f(c, fs, 14, Win->h - STATUS_H + (STATUS_H - font_height(fs)) / 2, fit, Th.text2, 255);
+}
+
+static void Draw(void)
+{
+    CANVAS *c = &Win->cv;
+    gfx_fill(c, 0, 0, Win->w, Win->h, Th.surface);
+    DrawPage(c);
+    DrawToolbar(c);
+    DrawStatus(c);
+    ui_scrollbar(c, Win->w - 8, TOP_H + 4, ViewH() - 8, Scroll, ViewH(), DocH + 24);
+    gui_present_all(Win);
+}
+
+/* ---- input --------------------------------------------------------------------------------------- */
+
+static int LinkAt(int mx, int my)
+{
+    int left = PageLeft(), py = PageTop() - Scroll;
+    if (my < TOP_H || my >= Win->h - STATUS_H) return -1;
+    for (int b = 0; b < NBoxes; b++) {
+        BOX *bx = &Boxes[b];
+        ITEM *it = &Items[bx->item];
+        if (it->kind != K_WORD || it->link < 0) continue;
+        int x = left + bx->x, y = py + bx->y;
+        if (mx >= x && mx < x + bx->w && my >= y && my < y + bx->h) return it->link;
+    }
+    return -1;
+}
+
+static void UrlKey(int k, uint32_t mods)
+{
+    size_t l = strlen(UrlText);
+    if (k == '\n' || k == '\r') { Go(UrlText, true); return; }
+    if (k == 27) { UrlFocus = false; strlcpy(UrlText, Cur, sizeof(UrlText)); return; }
+    if (mods & 2) { if (k == 1) UrlSel = true; return; }                  /* Ctrl+A */
+    if (k == '\b') {
+        if (UrlSel) { UrlText[0] = 0; UrlSel = false; return; }
+        while (l > 0 && ((uint8_t)UrlText[l - 1] & 0xC0) == 0x80) l--;      /* drop one whole UTF-8 character */
+        if (l > 0) UrlText[l - 1] = 0;
+        return;
+    }
+    if (k == ABI_KEY_DELETE) { UrlText[0] = 0; UrlSel = false; return; }
+    if (k >= 0x20 && k < 0x10000) {
+        if (UrlSel) { UrlText[0] = 0; l = 0; UrlSel = false; }
+        char enc[4];
+        int n = utf8_encode((uint32_t)k, enc);
+        if (l + (size_t)n < sizeof(UrlText) - 1) { memcpy(UrlText + l, enc, (size_t)n); UrlText[l + (size_t)n] = 0; }
+    }
+}
+
+static void PageKey(int k, uint32_t mods)
+{
+    int vh = ViewH();
+    if ((mods & 2) && k == 12) { UrlFocus = true; UrlSel = true; return; }          /* Ctrl+L */
+    if ((mods & 2) && k == 18) { Reload(); return; }                                /* Ctrl+R */
+    if (k == ABI_KEY_F1 + 4) { Reload(); return; }
+    if ((mods & 4) && k == ABI_KEY_LEFT) { Back(); return; }
+    if ((mods & 4) && k == ABI_KEY_RIGHT) { Forward(); return; }
+    if (k == 27) { if (Loading) Reload(); return; }
+    if (k == '\b') { Back(); return; }
+    if (k == ABI_KEY_DOWN) Target += 60;
+    else if (k == ABI_KEY_UP) Target -= 60;
+    else if (k == ABI_KEY_PGDN || k == ' ') Target += vh - 50;
+    else if (k == ABI_KEY_PGUP) Target -= vh - 50;
+    else if (k == ABI_KEY_HOME) Target = 0;
+    else if (k == ABI_KEY_END) Target = MaxScroll();
+    else if (k == '/' || k == 'l' ) { }
+    ClampScroll();
+}
+
+static void MouseEvent(const GUI_EVENT *ev)
+{
+    HoverBtn = -1;
+    if (ev->y < TOP_H) for (int i = 0; i < 4; i++) if (ev->x >= BtnX[i] && ev->x < BtnX[i] + 34 && ev->y >= 8 && ev->y < 40) HoverBtn = i;
+    HoverLink = LinkAt(ev->x, ev->y);
+    if (ev->wheel) { Target -= ev->wheel * 72; ClampScroll(); }
+    if ((ev->buttons & 1) && !(Prev & 1)) {
+        if (ev->y < TOP_H) {
+            if (HoverBtn == 0) Back();
+            else if (HoverBtn == 1) Forward();
+            else if (HoverBtn == 2) Reload();
+            else if (HoverBtn == 3) Go("about:home", true);
+            else if (ev->x >= 164 && ev->y >= 7 && ev->y < 41) { UrlFocus = true; UrlSel = true; }
+            else UrlFocus = false;
+        } else {
+            UrlFocus = false;
+            if (HoverLink >= 0) {
+                char u[MAX_URL];
+                if (Resolve(BaseUrl, Pool + LinkOff[HoverLink], u, sizeof(u))) Go(u, true);
+                else if (!strncmp(Pool + LinkOff[HoverLink], "about:", 6)) Go(Pool + LinkOff[HoverLink], true);
+            }
+        }
+    }
+    Prev = ev->buttons;
+}
+
+int main(const char *args)
+{
+    Items = calloc(MAX_ITEMS, sizeof(ITEM));
+    Boxes = calloc(MAX_ITEMS + 2000, sizeof(BOX));
+    PoolCap = 4 * 1024 * 1024;
+    Pool = malloc(PoolCap);
+    if (!Items || !Boxes || !Pool) return 1;
+    Win = gui_create(980, 660, "Browser");
+    if (!Win) return 1;
+    gui_set_icon(Win, ICON_BROWSER);
+    gui_set_min_size(Win, 420, 260);
+
+    if (args && args[0]) Go(args, true);
+    else Go("about:home", true);
+    Draw();
+
+    for (;;) {
+        GUI_EVENT ev;
+        bool busy = Loading || Scroll != Target;
+        int got = gui_next(Win, &ev, busy ? 0 : 600);
+        if (got) {
+            if (ev.type == EV_CLOSE) break;
+            if (ev.type == EV_RESIZE) { Relayout(); ClampScroll(); }
+            else if (ev.type == EV_KEY) { if (UrlFocus) UrlKey(ev.code, ev.mods); else PageKey(ev.code, ev.mods); }
+            else if (ev.type == EV_MOUSE) MouseEvent(&ev);
+        }
+        if (Loading) Step();
+        if (Scroll != Target) {                                  /* eased scrolling */
+            int d = Target - Scroll;
+            int step = d * 38 / 100;
+            if (step == 0) step = d > 0 ? 1 : -1;
+            Scroll += step;
+            if ((d > 0 && Scroll > Target) || (d < 0 && Scroll < Target)) Scroll = Target;
+        }
+        Draw();
+        if (!Loading && Scroll != Target) u_sleep(6);
+    }
+    AbortLoad();
+    gui_destroy(Win);
+    return 0;
+}
