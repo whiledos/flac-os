@@ -84,6 +84,15 @@ void HalInitCpu(void)
 
     DESC_PTR idtr = { sizeof(Idt) - 1, (uint64_t)Idt };
     __asm__ volatile("lidt %0" : : "m"(idtr));
+
+    /* SSE for Linux programs (compiled code uses it freely): CR0.EM=0, MP=1; CR4.OSFXSR, OSXMMEXCPT */
+    uint64_t cr0, cr4;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr0 = (cr0 & ~4ULL) | 2ULL;
+    cr4 |= (1ULL << 9) | (1ULL << 10);
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
 }
 
 uint64_t KiSyscallKernelRsp;           /* read by syscall.S */

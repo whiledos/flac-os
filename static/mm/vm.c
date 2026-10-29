@@ -109,6 +109,25 @@ void VmDestroySpace(uint64_t *pml4, uint64_t pml4_phys)
     MmFreePages(pml4_phys, 1);
 }
 
+void VmUnmap(uint64_t *pml4, uint64_t va, size_t pages)
+{
+    for (size_t i = 0; i < pages; i++, va += PAGE_SIZE) {
+        uint64_t *t = pml4;
+        bool present = true;
+        for (int level = 3; level > 0; level--) {
+            uint64_t e = t[(va >> (12 + 9 * level)) & 511];
+            if (!(e & 1)) { present = false; break; }
+            t = Tbl(e & ADDR_MASK);
+        }
+        if (!present) continue;
+        uint64_t *pte = &t[(va >> 12) & 511];
+        if (!(*pte & 1)) continue;
+        if (!(*pte & VM_SHARED)) MmFreePages(*pte & ADDR_MASK, 1);
+        *pte = 0;
+        __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
+    }
+}
+
 bool VmCopyToUser(PROCESS *p, uint64_t va, const void *src, size_t n)
 {
     if (va + n < va || va + n > USER_LIMIT) return false;

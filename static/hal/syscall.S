@@ -2,7 +2,7 @@
  *
  * On SYSCALL: rcx = user rip, r11 = user rflags, rsp still points at the user
  * stack, interrupts are masked (FMASK). We switch to the thread's kernel stack,
- * save what SYSRET needs, and call KiSyscall(num, a1..a5). */
+ * save what SYSRET needs, and call KiSyscall(num, a1..a6). */
 
     .section .bss
     .balign 8
@@ -30,7 +30,7 @@ KiSyscallEntry:
     pushq %r10
     pushq %r8
     pushq %r9
-    subq  $8, %rsp              /* keep the stack 16-byte aligned for the call */
+    pushq %r9                   /* 7th argument (user a6) on the stack; also keeps the stack 16-byte aligned */
 
     movq  %r8,  %r9
     movq  %r10, %r8

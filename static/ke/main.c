@@ -80,6 +80,8 @@ static void ShellThread(void *arg)
     ShellMain();
 }
 
+bool ConInteractive;
+
 /* /etc/vivid/system.ini: "session=desktop" starts the GUI, anything else the text console. */
 static bool DesktopSession(void)
 {
@@ -145,7 +147,8 @@ void KiInitializeSystem(void)
 
     ProcInit();
     SyscallInit();
-    if (!DesktopSession()) HalVgpuRelease();           /* the text console draws on the firmware framebuffer */
+    ConInteractive = !DesktopSession();
+    if (ConInteractive) HalVgpuRelease();              /* the text console draws on the firmware framebuffer */
     NetInit();
     ConInitialize();
 

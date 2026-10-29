@@ -103,11 +103,11 @@ static bool IsSystemDisk(const DEVICE_OBJECT *d)
     return root && root->dev && root->dev->hdr.parent && root->dev->hdr.parent == d->hdr.parent;
 }
 
-int64_t KiSyscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+int64_t KiSyscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
 {
-    (void)a5;
     PROCESS *p = ProcCurrent();
     if (!p) return E(ST_INVALID);
+    if (p->linux_abi) return LinuxSyscall(p, num, a1, a2, a3, a4, a5, a6);
     char path[VFS_PATH_MAX];
 
     switch (num) {

@@ -31,6 +31,7 @@ TOOL_DIRS = [
 
 DISK_SECTORS = 64 * 1024 * 2  # 64 MiB
 STATIC_VERSION = "0.1.0"      # keep in sync with static/include/types.h
+ELFOSABI_VIVID = 0x56         # keep in sync with static/include/proc.h
 
 
 def find(name):
@@ -107,7 +108,34 @@ def build_user():
         compile_one(app, o)
         exe = out_dir / app.stem
         run([lld, "-nostdlib", "-static", "-N", "-T", USER / "user.ld", "-o", exe, *libobjs, o])
+        data = bytearray(exe.read_bytes())
+        data[7] = ELFOSABI_VIVID                 # e_ident[EI_OSABI]: the kernel runs everything without it as a Linux program
+        exe.write_bytes(data)
         result[app.stem] = exe
+    return result
+
+
+def build_linux():
+    """Builds user/linux/*.c as plain static Linux executables (no Vivid SDK, no OSABI marker). Returns {name: path}."""
+    src_dir = USER / "linux"
+    if not src_dir.exists():
+        return {}
+    clang, lld = find("clang"), find("ld.lld")
+    flags = ["--target=x86_64-unknown-none-elf", "-std=gnu11", "-O2", "-g0", "-ffreestanding", "-fno-stack-protector",
+             "-fno-pic", "-fno-pie", "-fno-asynchronous-unwind-tables", "-Wall", "-Wextra"]
+    uobj = BUILD / "lobj"
+    uobj.mkdir(parents=True, exist_ok=True)
+    out_dir = BUILD / "linux"
+    out_dir.mkdir(exist_ok=True)
+    result = {}
+    for src in sorted(src_dir.glob("*.c")):
+        o = uobj / (src.stem + ".o")
+        exe = out_dir / src.stem
+        print("  LCC ", src.relative_to(ROOT))
+        run([clang, *flags, "-c", src, "-o", o])
+        run([lld, "-nostdlib", "-static", "--image-base=0x400000", "-z", "max-page-size=0x1000", "-z", "norelro",
+             "-o", exe, o])
+        result[src.stem] = exe
     return result
 
 
@@ -244,6 +272,7 @@ def build():
     lib = build_rust()
     kernel = link(objs, lib)
     apps = build_user()
+    apps.update(build_linux())
     build_image(kernel, apps)
     print("ok: %s (%d KiB)" % (kernel.relative_to(ROOT), kernel.stat().st_size // 1024))
 

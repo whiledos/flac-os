@@ -11,6 +11,8 @@
  */
 typedef int (*CON_COMPLETER)(const char *line, size_t pos, char *out, size_t cap, size_t *word_start);
 
+extern bool ConInteractive;                  /* text-console session: programs may read the keyboard themselves */
+
 void ConInitialize(void);                    /* opens the console devices */
 int  ConReadKey(void);                       /* blocks; returns a key code */
 int  ConPollKey(void);                       /* -1 if nothing pending */

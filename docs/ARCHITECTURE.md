@@ -105,6 +105,14 @@ Rust-crate `static_fat32` собирается как `staticlib` для `x86_64
   ABI в `include/abi.h`. Системные вызовы: файлы, каталоги, `spawn`/`wait`, `mmap`, framebuffer,
   события ввода, сообщения и разделяемая память, статистика, вызов kernel-zsh (для терминала).
 * **ELF** (`ke/elf.c`): статические не-PIE x86-64, один RWX-сегмент по адресу 4 МиБ.
+* **Linux-совместимость** (`ke/linux.c`): программа без метки `e_ident[EI_OSABI] = 0x56` (её `build.py` ставит всем
+  приложениям Vivid) считается Linux-программой. Для неё включены номера системных вызовов Linux x86-64, стек System V
+  (`argc/argv/envp/auxv`), `brk`, анонимные `mmap/munmap`, TLS через `arch_prctl` (FS base и состояние FPU/SSE
+  переключаются вместе с потоком). Реализован минимум для статической libc; неизвестный вызов даёт `-ENOSYS` и пишется
+  в журнал. У процесса своя таблица дескрипторов (64), свой cwd; файлы — `open/openat/read/write/pread/readv/lseek/
+  fstat/stat/getdents64/rename/unlink/mkdir/rmdir/chdir/getcwd/dup/fcntl`, `/dev/null|zero|urandom|tty`, файловый
+  `mmap` (приватная копия). stdin — буфер канала/перенаправления шелла, а в текстовой консоли — клавиатура (строками).
+  Тесты: `user/linux/lhello.c`, `lfiles.c` (`/bin/lhello`, `/bin/lfiles`). `fork/execve/pipe` и PIE — следующие шаги.
 * **IPC** (`ke/proc.c`): у процесса почтовый ящик из 64-байтовых сообщений; shared memory — сегменты
   физических страниц, отображаемые в несколько процессов.
 * **Ввод**: клавиатура и PS/2-мышь (с колесом) по IRQ 1/12 в кольцевые буферы.

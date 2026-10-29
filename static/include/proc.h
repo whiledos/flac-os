@@ -45,11 +45,24 @@ typedef struct PROCESS {
     MSG       mq[MQ_SIZE];
     int       mq_head, mq_tail;
     FD        fds[PROC_MAX_FDS];
-    uint64_t  brk;
+    uint64_t  brk;                   /* Linux ABI: current program break; brk_end = end of the mapped heap */
+    uint64_t  brk_end;
     uint64_t  mmap_next;
     uint64_t  entry;
     char      args[128];
+    char      exe[VFS_PATH_MAX];     /* absolute path of the executable */
+
+    /* Linux ABI processes (ELF without the Vivid OSABI marker); see linux.c */
+    bool      linux_abi;
+    void     *lx;                    /* linux.c per-process state: fd table, cwd, stdin buffer */
+    uint64_t  user_sp;               /* initial stack pointer (System V layout built by LinuxPrepareStack) */
+    uint64_t  fs_base;               /* TLS base set by arch_prctl */
+    uint64_t  phdr_va, phnum, phent; /* program headers in memory, for AT_PHDR */
+    uint8_t   fpu_raw[512 + 16];     /* FXSAVE area (16-byte aligned inside), switched with the thread */
 } PROCESS;
+
+/* Vivid executables carry this in e_ident[EI_OSABI] (set by build.py); everything else is a Linux program. */
+#define ELFOSABI_VIVID 0x56
 
 /* ---- scheduler hooks (sched.c) ---- */
 uint64_t ProcCr3(const PROCESS *p);
@@ -71,6 +84,7 @@ void     VmDestroySpace(uint64_t *pml4, uint64_t pml4_phys);
 bool     VmCopyToUser(PROCESS *p, uint64_t va, const void *src, size_t n);
 bool     VmCopyFromUser(PROCESS *p, void *dst, uint64_t va, size_t n);
 bool     VmUserStrcpy(PROCESS *p, char *dst, uint64_t va, size_t cap);
+void     VmUnmap(uint64_t *pml4, uint64_t va, size_t pages);         /* frees mapped anonymous pages, skips holes */
 bool     VmHandlePageFault(uint64_t addr, uint64_t error, bool from_user);
 
 /* ---- processes (proc.c) ---- */
@@ -85,9 +99,15 @@ void     ProcInit(void);
 
 /* ---- syscalls (syscall.c / syscall.S) ---- */
 void     SyscallInit(void);
-int64_t  KiSyscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
+int64_t  KiSyscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
 void     KiEnterUser(uint64_t entry, uint64_t user_rsp, uint64_t arg);
 void     ProcReap(PROCESS *p);
+
+/* ---- Linux compatibility (linux.c) ---- */
+int64_t  LinuxSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
+bool     LinuxPrepareStack(PROCESS *p);                      /* fd table, cwd, and argc/argv/envp/auxv on the user stack */
+void     LinuxFree(PROCESS *p);                              /* releases p->lx */
+void     LinuxContextSwitch(THREAD *prev, THREAD *next);     /* FPU/SSE state and FS base */
 
 /* ---- IPC ---- */
 bool     MsgSend(int to_pid, const MSG *m);

@@ -110,6 +110,7 @@ void KeSchedule(void)
     uint64_t cr3 = next->proc ? ProcCr3(next->proc) : KeKernelCr3;
     if (cr3 != HalReadCr3()) __asm__ volatile("mov %0, %%cr3" : : "r"(cr3) : "memory");
 
+    LinuxContextSwitch(prev, next);
     KiSwitchContext(&prev->rsp, next->rsp);
 }
 

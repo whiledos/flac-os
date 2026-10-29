@@ -1,4 +1,4 @@
-/* Ps: ELF64 loader for static, non-PIE x86-64 executables. */
+/* Ps: ELF64 loader for static, non-PIE x86-64 executables (Vivid programs and, by OSABI, Linux programs). */
 #include "proc.h"
 #include "ke.h"
 #include "mm.h"
@@ -19,6 +19,7 @@ typedef struct __attribute__((packed)) {
 } ELF_PHDR;
 
 #define PT_LOAD 1
+#define PT_PHDR 6
 #define PF_W    2
 
 STATUS ElfLoad(PROCESS *p, const char *path)
@@ -45,6 +46,15 @@ STATUS ElfLoad(PROCESS *p, const char *path)
         eh->phentsize != sizeof(ELF_PHDR) || eh->phoff + (uint64_t)eh->phnum * sizeof(ELF_PHDR) > fi.size)
         goto out;
 
+    p->linux_abi = eh->ident[7] != ELFOSABI_VIVID;
+    p->phnum = eh->phnum;
+    p->phent = eh->phentsize;
+    p->phdr_va = 0;
+    for (int i = 0; i < eh->phnum; i++) {
+        ELF_PHDR *ph = (ELF_PHDR *)(img + eh->phoff) + i;
+        if (ph->type == PT_PHDR) p->phdr_va = ph->vaddr;
+        else if (ph->type == PT_LOAD && ph->offset == 0 && !p->phdr_va) p->phdr_va = ph->vaddr + eh->phoff;
+    }
     for (int i = 0; i < eh->phnum; i++) {
         ELF_PHDR *ph = (ELF_PHDR *)(img + eh->phoff) + i;
         if (ph->type != PT_LOAD || !ph->memsz) continue;
@@ -60,6 +70,7 @@ STATUS ElfLoad(PROCESS *p, const char *path)
         if (!VmCopyToUser(p, ph->vaddr, img + ph->offset, (size_t)ph->filesz)) goto out;
     }
     p->entry = eh->entry;
+    p->brk = p->brk_end = USER_HEAP_BASE;
     st = ST_OK;
 out:
     ExFreePool(img);

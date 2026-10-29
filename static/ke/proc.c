@@ -46,6 +46,7 @@ PROCESS *ProcAt(int index)
 static void ProcFree(PROCESS *p)
 {
     for (int i = 0; i < PROC_MAX; i++) if (Procs[i] == p) Procs[i] = 0;
+    LinuxFree(p);
     ExFreePool(p);
 }
 
@@ -54,7 +55,8 @@ void ProcReap(PROCESS *p) { if (p && !p->alive) ProcFree(p); }
 static void UserMain(void *arg)
 {
     PROCESS *p = arg;
-    KiEnterUser(p->entry, USER_STACK_TOP - 1024, USER_STACK_TOP - 512);
+    if (p->linux_abi) KiEnterUser(p->entry, p->user_sp, 0);
+    else KiEnterUser(p->entry, USER_STACK_TOP - 1024, USER_STACK_TOP - 512);
 }
 
 static const char *BaseName(const char *path)
@@ -81,6 +83,7 @@ int ProcSpawn(const char *path, const char *args, int parent, STATUS *err)
     if (!p) { *err = ST_NO_MEMORY; return -1; }
     p->pid = NextPid++;
     strlcpy(p->name, BaseName(path), sizeof(p->name));
+    strlcpy(p->exe, path, sizeof(p->exe));
     if (args) strlcpy(p->args, args, sizeof(p->args));
     p->msg_event.auto_reset = true;
     p->mmap_next = USER_MMAP_BASE;
@@ -92,12 +95,17 @@ int ProcSpawn(const char *path, const char *args, int parent, STATUS *err)
         !VmMapAnon(p->pml4, USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_SIZE / PAGE_SIZE, VM_WRITE | VM_NOEXEC))
         st = ST_NO_MEMORY;
     if (ST_SUCCESS(st)) {
-        char a[128];
-        strlcpy(a, p->args, sizeof(a));
-        VmCopyToUser(p, USER_STACK_TOP - 512, a, strlen(a) + 1);
+        if (p->linux_abi) {
+            if (!LinuxPrepareStack(p)) st = ST_NO_MEMORY;
+        } else {
+            char a[128];
+            strlcpy(a, p->args, sizeof(a));
+            VmCopyToUser(p, USER_STACK_TOP - 512, a, strlen(a) + 1);
+        }
     }
     if (!ST_SUCCESS(st)) {
         VmDestroySpace(p->pml4, p->pml4_phys);
+        LinuxFree(p);
         ExFreePool(p);
         *err = st;
         return -1;
