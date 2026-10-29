@@ -38,6 +38,9 @@ static inline int   u_spawn(const char *p, const char *args) { return (int)sys2(
 static inline int   u_wait(int pid)                        { return (int)sys1(SYS_WAIT, pid); }
 static inline void  u_sleep(uint32_t ms)                   { sys1(SYS_SLEEP, ms); }
 static inline void  u_yield(void)                          { sys0(SYS_YIELD); }
+/* accounts: index -1 = the signed-in user; returns < 0 past the last account */
+static inline int  u_user_info(ABI_USER *u, int index)         { return (int)sys2(SYS_USER_INFO, U(u), (uint64_t)(int64_t)index); }
+static inline int  u_user_check(const char *name, const char *password, int flags) { return (int)sys3(SYS_USER_CHECK, U(name), U(password), (uint64_t)flags); }
 static inline int  u_audio_info(ABI_AUDIO *a)                { return (int)sys1(SYS_AUDIO_INFO, U(a)); }
 /* Plays raw PCM (8-bit unsigned or 16-bit signed, mono or stereo, any rate); returns bytes accepted. Blocks while queueing. */
 static inline long u_audio_write(const void *pcm, size_t bytes, int rate, int channels, int bits) { return sys6(SYS_AUDIO_WRITE, U(pcm), bytes, (uint64_t)rate, (uint64_t)channels, (uint64_t)bits); }

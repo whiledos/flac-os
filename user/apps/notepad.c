@@ -28,7 +28,7 @@ static int ViewCols(void) { return (Win->w - Gutter() - 14) / FONT_CH_W; }
 static void LoadConfig(void)
 {
     CFG c;
-    cfg_load(&c, CONFIG_DIR "/notepad.ini");
+    cfg_load(&c, cfg_path("notepad.ini"));
     LineNumbers = cfg_geti(&c, "line_numbers", 1);
     TabWidth = cfg_geti(&c, "tab_width", 4);
     if (TabWidth < 1 || TabWidth > 8) TabWidth = 4;
@@ -39,10 +39,10 @@ static void LoadConfig(void)
 static void SaveConfig(void)
 {
     CFG c;
-    cfg_load(&c, CONFIG_DIR "/notepad.ini");
+    cfg_load(&c, cfg_path("notepad.ini"));
     cfg_seti(&c, "line_numbers", LineNumbers); cfg_seti(&c, "tab_width", TabWidth);
     cfg_seti(&c, "highlight", Highlight); cfg_seti(&c, "status", ShowStatus);
-    cfg_save(&c, CONFIG_DIR "/notepad.ini");
+    cfg_save(&c, cfg_path("notepad.ini"));
 }
 
 static void Reserve(LINE *l, int n)
@@ -109,7 +109,7 @@ static void Load(const char *path)
 
 static void Save(void)
 {
-    if (!Path[0]) strlcpy(Path, "/home/admin/untitled.txt", sizeof(Path));
+    if (!Path[0]) RtlFormat(Path, sizeof(Path), "%s/untitled.txt", theme_home());
     int fd = u_open(Path, OPEN_WRITE);
     if (fd < 0) { strlcpy(Note, "Cannot save!", sizeof(Note)); return; }
     char out[1024];

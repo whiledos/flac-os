@@ -12,6 +12,7 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
 - **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, CSS subset, PNG/JPEG/GIF, no JS), monitor, installer.
 - **Linux programs:** static x86-64 ELF and static-PIE binaries run through a Linux syscall layer (files, fork/execve/wait4, pipes, tty).
 - **Sound:** Intel AC97 output (48 kHz stereo); `beep`, `play file.wav`, `volume`; `/dev/dsp` (OSS) for Linux programs.
+- **Users:** several accounts, each with its own `/home/<name>` and `~/.config`; sign-in on the lock screen and in the text console; `useradd`, `passwd`, `userdel`, `su`.
 - **Installer:** GPT partitioning, FAT32 format, system copy, user account, language, hostname.
 
 ## Requirements
@@ -58,14 +59,14 @@ python tools/dtest.py ...                desktop test: mouse, keys, screenshot (
 
 - HTTPS certificates are verified against the Mozilla root store, but without revocation checks (CRL/OCSP); random numbers come from a weak source (TSC).
 - The browser has no JavaScript; CSS is a subset (no float/flex/grid); JPEG must be baseline.
-- The home directory is always `/home/admin`.
+- There is no privilege separation: FAT has no owners or permissions, so users differ by settings and home directories only.
 - Under VMware video goes through firmware GOP (no resolution change in Settings).
 - `static/include/con.h` has a Windows-reserved name (`CON`); it may fail to check out on Windows.
 
 ## Roadmap
 
 - Dynamic linking and threads for Linux programs.
-- Per-user home directories; more sound hardware (Intel HDA) and audio input.
+- More sound hardware (Intel HDA) and audio input; file permissions and ownership (needs a different file system).
 
 ## Licenses of third-party assets
 

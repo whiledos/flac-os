@@ -11,7 +11,7 @@
 typedef struct ENT { char name[96]; uint64_t size; bool dir; } ENT;
 
 static GUI_WINDOW *Win;
-static char Path[256] = "/home/admin";
+static char Path[256] = "/home/admin", HomePath[96] = "/home/admin";
 static ENT *Ents;
 static int NEnts, Sel = -1, Top;
 static int Hover = -1;                 /* 0..2 favourites, 10 Up, 11 New folder, 100+i rows */
@@ -19,7 +19,7 @@ static uint32_t Prev;
 static uint64_t LastClick;
 static int LastRow = -1;
 
-static const struct { const char *label, *path; } Favs[3] = { { "Home", "/home/admin" }, { "Root", "/" }, { "System", "/usr" } };
+static const struct { const char *label, *path; } Favs[3] = { { "Home", HomePath }, { "Root", "/" }, { "System", "/usr" } };
 
 static void Join(char *out, size_t cap, const char *dir, const char *name)
 {
@@ -170,6 +170,8 @@ int main(const char *args)
     gui_set_icon(Win, ICON_FOLDER);
     gui_set_translucent(Win);
     gui_set_min_size(Win, 420, 260);
+    strlcpy(HomePath, theme_home(), sizeof(HomePath));
+    strlcpy(Path, HomePath, sizeof(Path));
     if (args && args[0] == '/') strlcpy(Path, args, sizeof(Path));
     Load();
     Draw();

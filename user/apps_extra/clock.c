@@ -33,7 +33,7 @@ static void Hand(CANVAS *c, int cx, int cy, int pos60, int len, uint32_t col, in
 static void LoadConfig(void)
 {
     CFG c;
-    cfg_load(&c, CONFIG_DIR "/clock.ini");
+    cfg_load(&c, cfg_path("clock.ini"));
     Mode = cfg_geti(&c, "mode", 0);
 }
 
@@ -102,7 +102,7 @@ int main(const char *args)
             if (ev.type == EV_MOUSE) prev = ev.buttons;
             if (press) {
                 Mode = !Mode;
-                CFG c; cfg_load(&c, CONFIG_DIR "/clock.ini"); cfg_seti(&c, "mode", Mode); cfg_save(&c, CONFIG_DIR "/clock.ini");
+                CFG c; cfg_load(&c, cfg_path("clock.ini")); cfg_seti(&c, "mode", Mode); cfg_save(&c, cfg_path("clock.ini"));
             }
         }
         Draw();

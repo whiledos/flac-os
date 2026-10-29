@@ -46,7 +46,7 @@ static CELL *LineAt(int i) { return Grid[(Base + i) % MAXLINES]; }
 static void LoadConfig(void)
 {
     CFG c;
-    cfg_load(&c, CONFIG_DIR "/terminal.ini");
+    cfg_load(&c, cfg_path("terminal.ini"));
     Scheme = cfg_geti(&c, "scheme", 0);
     if (Scheme < 0 || Scheme > 3) Scheme = 0;
     CursorShape = cfg_geti(&c, "cursor", 0);

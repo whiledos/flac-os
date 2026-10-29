@@ -8,6 +8,7 @@
 #include "rtl.h"
 #include "shell.h"
 #include "net.h"
+#include "users.h"
 
 extern void KiSyscallEntry(void);
 
@@ -299,6 +300,30 @@ int64_t KiSyscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
     case SYS_FB_FLUSH:
         HalVgpuFlush((uint32_t)a1, (uint32_t)a2, (uint32_t)a3, (uint32_t)a4);
         return 0;
+
+    case SYS_USER_INFO: {
+        const USER *u = (int64_t)a2 == -1 ? UserCurrent() : UserAt((int)a2);
+        if (!u) return E(ST_END);
+        ABI_USER au;
+        memset(&au, 0, sizeof(au));
+        strlcpy(au.name, u->name, sizeof(au.name));
+        strlcpy(au.home, u->home, sizeof(au.home));
+        au.uid = u->uid; au.has_password = UserHasPassword(u); au.count = (uint32_t)UsersCount(); au.signed_in = UserSignedIn();
+        return VmCopyToUser(p, a1, &au, sizeof(au)) ? 0 : E(ST_INVALID);
+    }
+
+    case SYS_USER_CHECK: {
+        if (a3 & USER_CHECK_LOGOUT) { UserLogout(); return 0; }
+        char name[32], pw[64];
+        if (!VmUserStrcpy(p, name, a1, sizeof(name))) return E(ST_INVALID);
+        pw[0] = 0;
+        if (a2 && !VmUserStrcpy(p, pw, a2, sizeof(pw))) return E(ST_INVALID);
+        const USER *u = UserFind(name);
+        if (!u) return E(ST_NOT_FOUND);
+        if (!UserPasswordOk(u, pw)) return E(ST_INVALID);
+        if (a3 & USER_CHECK_LOGIN) UserLogin(u);
+        return 0;
+    }
 
     case SYS_AUDIO_INFO: {
         ABI_AUDIO ai = { HalAudioPresent(), (uint32_t)HalAudioRate(), 2, 16, (uint32_t)HalAudioVolume() };

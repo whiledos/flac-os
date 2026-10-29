@@ -46,7 +46,7 @@ static int AppInt(const char *file, const char *key, int def)
 {
     CFG c;
     char path[64];
-    RtlFormat(path, sizeof(path), CONFIG_DIR "/%s.ini", file);
+    RtlFormat(path, sizeof(path), "%s/%s.ini", theme_config_dir(), file);
     cfg_load(&c, path);
     return cfg_geti(&c, key, def);
 }
@@ -55,7 +55,7 @@ static void SetApp(const char *file, const char *key, int v)
 {
     CFG c;
     char path[64];
-    RtlFormat(path, sizeof(path), CONFIG_DIR "/%s.ini", file);
+    RtlFormat(path, sizeof(path), "%s/%s.ini", theme_config_dir(), file);
     cfg_load(&c, path);
     cfg_seti(&c, key, v);
     cfg_save(&c, path);

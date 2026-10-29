@@ -45,6 +45,7 @@ int         ShComplete(const char *line, size_t pos, char *out, size_t cap, size
 void        ShStdoutWrite(const char *s, size_t n);     /* stdout of user programs */
 bool        ShResolveProgram(const char *name, char *abs);
 int         ShRunProgram(const char *abs, const char *args, bool wait);
+bool        ShReadSecret(char *out, size_t cap);          /* a line without echo (passwords); false on Ctrl-D */
 
 /* ---- builtins ------------------------------------------------------------------------------ */
 typedef struct BUILTIN {

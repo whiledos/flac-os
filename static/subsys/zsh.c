@@ -11,6 +11,7 @@
  * Startup files: /etc/zshrc (system), ~/.zshrc (user).
  */
 #include "shell.h"
+#include "users.h"
 #include "con.h"
 #include "ke.h"
 #include "mm.h"
@@ -890,14 +891,17 @@ static int ZshComplete(const char *line, size_t pos, char *out, size_t cap, size
 static void InitEnv(void)
 {
     memset(Vars, 0, sizeof(Vars));
-    ShSetVar("USER", "admin", true);
-    ShSetVar("LOGNAME", "admin", true);
-    ShSetVar("HOME", "/home/admin", true);
+    const USER *me = UserCurrent();
+    ShSetVar("USER", me->name, true);
+    ShSetVar("LOGNAME", me->name, true);
+    ShSetVar("HOME", me->home, true);
     ShSetVar("SHELL", "zsh", true);
     ShSetVar("PATH", "/bin:/usr/bin", true);
     ShSetVar("TERM", "linux", true);
     ShSetVar("LANG", "en_US.UTF-8", true);
-    ShSetVar("HISTFILE", "/home/admin/.zsh_history", false);
+    char hist[96];
+    RtlFormat(hist, sizeof(hist), "%s/.zsh_history", me->home);
+    ShSetVar("HISTFILE", hist, false);
     ShSetVar("PROMPT", "%B%F{green}%n@%m%f%b %F{cyan}%~%f %# ", false);
 
     char host[64] = "static";
@@ -1031,14 +1035,52 @@ static void Session(bool first)
     }
 }
 
+/* Reads a line without echoing it (passwords). */
+bool ShReadSecret(char *out, size_t cap)
+{
+    size_t len = 0;
+    for (;;) {
+        int k = ConReadKey();
+        if (k == '\n' || k == '\r') break;
+        if (k == 4 && !len) { out[0] = 0; return false; }                 /* Ctrl-D */
+        if ((k == '\b' || k == 127) && len) len--;
+        else if (k >= 32 && k < 127 && len + 1 < cap) out[len++] = (char)k;
+    }
+    out[len] = 0;
+    KePrint("\n");
+    return true;
+}
+
+static void ConsoleLogin(void)
+{
+    char name[32], pass[64];
+    for (;;) {
+        int n = ConReadLine("login: ", name, sizeof(name));
+        if (n <= 0) continue;
+        const USER *u = UserFind(name);
+        pass[0] = 0;
+        if (u && UserHasPassword(u)) {
+            KePrint("Password: ");
+            if (!ShReadSecret(pass, sizeof(pass))) continue;
+        } else if (!u) {                                                 /* same delay and prompt as for a real account */
+            KePrint("Password: ");
+            ShReadSecret(pass, sizeof(pass));
+        }
+        if (u && UserPasswordOk(u, pass)) { UserLogin(u); return; }
+        KePrint("Login incorrect\n\n");
+    }
+}
+
 NORETURN void ShellMain(void)
 {
     ConSetCompleter(ZshComplete);
     bool first = true;
     for (;;) {
+        if (!UserSignedIn()) ConsoleLogin();
         ExitRequested = false;
         Session(first);
         first = false;
         KePrint("logout\n\n");
+        if (UsersNeedLogin()) UserLogout();                              /* the next person signs in */
     }
 }

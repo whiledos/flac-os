@@ -4,6 +4,7 @@
  * the file system layout they work on is Vivid's own.
  */
 #include "shell.h"
+#include "users.h"
 #include "con.h"
 #include "ke.h"
 #include "mm.h"
@@ -1406,14 +1407,94 @@ static int CmdUname(int argc, char **argv)
     return 0;
 }
 
-static int CmdWhoami(int argc, char **argv) { (void)argc; (void)argv; Out("%s\n", ShGetVar("USER") ? ShGetVar("USER") : "admin"); return 0; }
+static int CmdWhoami(int argc, char **argv) { (void)argc; (void)argv; Out("%s\n", UserCurrent()->name); return 0; }
 
 static int CmdId(int argc, char **argv)
 {
+    const USER *u = argc >= 2 ? UserFind(argv[1]) : UserCurrent();
+    if (!u) { ShMsg("id: %s: no such user\n", argv[1]); return 1; }
+    Out("uid=%u(%s) gid=%u(%s) groups=%u(%s)\n", u->uid, u->name, u->uid, u->name, u->uid, u->name);
+    return 0;
+}
+
+static const char *UserErr(STATUS st)
+{
+    switch (st) {
+    case ST_EXISTS:    return "user already exists";
+    case ST_NOT_FOUND: return "no such user";
+    case ST_NO_SPACE:  return "too many users";
+    case ST_INVALID:   return "invalid user name or request (names: a-z 0-9 _ -, starting with a letter)";
+    default:           return StrError(st);
+    }
+}
+
+static int CmdUsers(int argc, char **argv)
+{
     (void)argc; (void)argv;
-    const char *u = ShGetVar("USER");
-    if (!u) u = "admin";
-    Out("uid=1000(%s) gid=1000(%s) groups=1000(%s)\n", u, u, u);
+    for (int i = 0; i < UsersCount(); i++) {
+        const USER *u = UserAt(i);
+        Out("%-12s uid %-5u %-20s %s%s\n", u->name, u->uid, u->home, UserHasPassword(u) ? "password" : "no password", u == UserCurrent() ? "   <- you" : "");
+    }
+    return 0;
+}
+
+/* useradd NAME [PASSWORD]: creates the account and its home directory (/home/NAME) */
+static int CmdUseradd(int argc, char **argv)
+{
+    if (argc < 2) { ShMsg("usage: useradd name [password]\n"); return 1; }
+    STATUS st = UserAdd(argv[1], argc >= 3 ? argv[2] : "", true);
+    if (!ST_SUCCESS(st)) { ShMsg("useradd: %s: %s\n", argv[1], UserErr(st)); return 1; }
+    Out("created %s, home /home/%s\n", argv[1], argv[1]);
+    return 0;
+}
+
+/* passwd [-d] [NAME] [PASSWORD]: -d removes the password; without a password argument the console asks for it */
+static int CmdPasswd(int argc, char **argv)
+{
+    bool remove = false;
+    int a = 1;
+    if (a < argc && !strcmp(argv[a], "-d")) { remove = true; a++; }
+    const char *name = UserCurrent()->name, *pw = 0;
+    if (a < argc && UserFind(argv[a])) name = argv[a++];
+    if (a < argc) pw = argv[a];
+    char buf[64];
+    if (remove) pw = "";
+    else if (!pw) {
+        if (!ConInteractive) { ShMsg("passwd: give the new password as an argument\n"); return 1; }
+        KePrint("New password: ");
+        if (!ShReadSecret(buf, sizeof(buf))) return 1;
+        pw = buf;
+    }
+    STATUS st = UserSetPassword(name, pw);
+    if (!ST_SUCCESS(st)) { ShMsg("passwd: %s: %s\n", name, UserErr(st)); return 1; }
+    Out("password %s for %s\n", pw[0] ? "changed" : "removed", name);
+    return 0;
+}
+
+static int CmdUserdel(int argc, char **argv)
+{
+    bool rm = argc >= 3 && !strcmp(argv[1], "-r");
+    if (argc < (rm ? 3 : 2)) { ShMsg("usage: userdel [-r] name\n"); return 1; }
+    const char *name = argv[rm ? 2 : 1];
+    STATUS st = UserDelete(name, rm);
+    if (!ST_SUCCESS(st)) { ShMsg("userdel: %s: %s\n", name, st == ST_INVALID ? "cannot delete the signed-in or the last account" : UserErr(st)); return 1; }
+    return 0;
+}
+
+/* su NAME [PASSWORD]: signs in as another user (this session, shell and new programs) */
+static int CmdSu(int argc, char **argv)
+{
+    if (argc < 2) { ShMsg("usage: su name [password]\n"); return 1; }
+    const USER *u = UserFind(argv[1]);
+    if (!u) { ShMsg("su: user %s does not exist\n", argv[1]); return 1; }
+    if (u != UserCurrent() && UserHasPassword(u)) {
+        char pw[64];
+        if (argc >= 3) strlcpy(pw, argv[2], sizeof(pw));
+        else if (ConInteractive) { KePrint("Password: "); if (!ShReadSecret(pw, sizeof(pw))) return 1; }
+        else { ShMsg("su: password required: su name password\n"); return 1; }
+        if (!UserPasswordOk(u, pw)) { ShMsg("su: Authentication failure\n"); return 1; }
+    }
+    UserLogin(u);
     return 0;
 }
 
@@ -1863,6 +1944,11 @@ const BUILTIN ShBuiltins[] = {
     { "source",    "file",                "run commands from a file",           CmdSource },
     { ".",         "file",                "run commands from a file",           CmdSource },
     { "sleep",     "seconds",             "delay",                              CmdSleep },
+    { "users",     "",                    "list the accounts",                  CmdUsers },
+    { "useradd",   "name [password]",     "create an account with a home directory", CmdUseradd },
+    { "userdel",   "[-r] name",           "delete an account (-r: its empty home)", CmdUserdel },
+    { "passwd",    "[-d] [name] [password]", "set or remove a password",        CmdPasswd },
+    { "su",        "name [password]",     "sign in as another user",            CmdSu },
     { "beep",      "[hz] [ms]",           "play a tone",                        CmdBeep },
     { "play",      "file.wav",            "play a PCM WAV file",                CmdPlay },
     { "volume",    "[0-100]",             "show or set the output volume",      CmdVolume },

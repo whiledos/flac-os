@@ -24,7 +24,21 @@ enum {
     SYS_AUDIO_INFO,                  /* a1: ABI_AUDIO* */
     SYS_AUDIO_WRITE,                 /* a1 = PCM, a2 = bytes, a3 = rate (0: 48000), a4 = channels (0: 2), a5 = bits (0: 16); blocks while queueing */
     SYS_AUDIO_CTL,                   /* a1 = AUDIO_CTL_*, a2 = argument */
+    SYS_USER_INFO,                   /* a1 = ABI_USER*, a2 = account index, or -1 for the signed-in user */
+    SYS_USER_CHECK,                  /* a1 = name, a2 = password (or 0), a3 = USER_CHECK_* flags; 0 on success */
 };
+
+#define USER_CHECK_LOGIN   1         /* on success the user becomes the session user */
+#define USER_CHECK_LOGOUT  2         /* sign out (a1, a2 ignored) */
+
+typedef struct ABI_USER {
+    char     name[24];
+    char     home[64];
+    uint32_t uid;
+    uint32_t has_password;
+    uint32_t count;                  /* number of accounts */
+    uint32_t signed_in;              /* somebody is signed in */
+} ABI_USER;
 
 #define AUDIO_CTL_VOLUME 0           /* a2 = 0..100 */
 #define AUDIO_CTL_DRAIN  1           /* wait until everything queued has been played */

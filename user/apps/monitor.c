@@ -12,7 +12,7 @@ static int NHist, Refresh = 1000;
 static void LoadConfig(void)
 {
     CFG c;
-    cfg_load(&c, CONFIG_DIR "/monitor.ini");
+    cfg_load(&c, cfg_path("monitor.ini"));
     Refresh = cfg_geti(&c, "refresh_ms", 1000);
     if (Refresh < 250) Refresh = 250;
 }

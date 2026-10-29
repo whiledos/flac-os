@@ -13,6 +13,7 @@
 #include "rtl.h"
 #include "shell.h"
 #include "con.h"
+#include "users.h"
 
 /* ---- errno ---------------------------------------------------------------------------------- */
 
@@ -261,9 +262,7 @@ static bool BuildStack(PROCESS *p, int argc, char **argv, int envc, char **envp)
     return true;
 }
 
-static const char *const DefaultEnv[] = {
-    "PATH=/bin:/usr/bin", "HOME=/home/admin", "USER=admin", "LOGNAME=admin", "TERM=xterm", "PWD=/",
-};
+#define DEFAULT_ENV 6
 
 /* First start of a spawned process: fd table, cwd, and a stack from p->exe / p->args and a default environment. */
 bool LinuxPrepareStack(PROCESS *p)
@@ -288,9 +287,14 @@ bool LinuxPrepareStack(PROCESS *p)
         while (*c && *c != ' ') c++;
         if (*c) *c++ = 0;
     }
-    char *envp[ARRAY_SIZE(DefaultEnv)];
-    for (size_t i = 0; i < ARRAY_SIZE(DefaultEnv); i++) envp[i] = (char *)DefaultEnv[i];
-    return BuildStack(p, argc, argv, (int)ARRAY_SIZE(DefaultEnv), envp);
+    const USER *me = UserCurrent();
+    char e_home[96], e_user[48], e_logname[48], e_pwd[VFS_PATH_MAX + 8];
+    RtlFormat(e_home, sizeof(e_home), "HOME=%s", me->home);
+    RtlFormat(e_user, sizeof(e_user), "USER=%s", me->name);
+    RtlFormat(e_logname, sizeof(e_logname), "LOGNAME=%s", me->name);
+    RtlFormat(e_pwd, sizeof(e_pwd), "PWD=%s", s->cwd);
+    char *envp[DEFAULT_ENV] = { "PATH=/bin:/usr/bin", e_home, e_user, e_logname, "TERM=xterm", e_pwd };
+    return BuildStack(p, argc, argv, DEFAULT_ENV, envp);
 }
 
 /* ---- system call numbers -------------------------------------------------------------------- */
@@ -1290,7 +1294,7 @@ int64_t LinuxSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_
     case LX_GETPPID:
         return p->ppid ? p->ppid : 1;
     case LX_GETUID: case LX_GETGID: case LX_GETEUID: case LX_GETEGID:
-        return 0;
+        return UserCurrent()->uid;                               /* the group id equals the user id */
 
     case LX_UNAME:
         return DoUname(p, a1);

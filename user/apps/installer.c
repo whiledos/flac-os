@@ -231,8 +231,9 @@ static void Work(void)
         strlcpy(Mount, root, sizeof(Mount));
         Phase = 1;
     } else if (Phase == 1) {
-        static const char *const roots[] = { "/EFI", "/boot", "/bin", "/usr", "/etc", "/home", "/var" };
+        static const char *const roots[] = { "/EFI", "/boot", "/bin", "/usr", "/etc", "/var" };
         for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) { AddItem(roots[i], true, 0); Walk(roots[i], 0); }
+        AddItem("/home", true, 0);                                    /* the new account gets its own home below; nobody else's files are copied */
         AddItem("/limine.conf", false, 2048);
         AddItem("/tmp", true, 0); AddItem("/mnt", true, 0);
         Phase = 2;
@@ -253,10 +254,33 @@ static void Work(void)
         u_entropy(sb, 8); Hex(sb, 8, salt);
         RtlFormat(tmp, sizeof(tmp), "%s:%s", salt, Pass);
         tls_sha256(tmp, strlen(tmp), h); Hex(h, 32, hex);
-        RtlFormat(path, sizeof(path), "%s/etc/vivid/user.ini", Mount);
-        RtlFormat(text, sizeof(text), "name=%s\nsalt=%s\nhash=%s\n", User, salt, Pass[0] ? hex : "");
+        /* the account: a lower-case login name, /etc/vivid/users.ini (and the legacy user.ini, /etc/passwd) and its home */
+        char acct[24];
+        int an = 0;
+        for (const char *q = User; *q && an < 23; q++) {
+            char ch = (*q >= 'A' && *q <= 'Z') ? (char)(*q + 32) : *q;
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9' && an) || ch == '_' || (ch == '-' && an)) acct[an++] = ch;
+        }
+        if (!an) { strlcpy(acct, "admin", sizeof(acct)); an = 5; }
+        acct[an] = 0;
+        RtlFormat(path, sizeof(path), "%s/etc/vivid/users.ini", Mount);
+        RtlFormat(text, sizeof(text), "[%s]\nuid=1000\nsalt=%s\nhash=%s\nhome=/home/%s\n\n", acct, Pass[0] ? salt : "", Pass[0] ? hex : "", acct);
         WriteFile(path, text);
-        RtlFormat(path, sizeof(path), "%s/home/admin/.config/desktop.ini", Mount);
+        RtlFormat(path, sizeof(path), "%s/etc/vivid/user.ini", Mount);
+        RtlFormat(text, sizeof(text), "name=%s\nsalt=%s\nhash=%s\n", acct, Pass[0] ? salt : "", Pass[0] ? hex : "");
+        WriteFile(path, text);
+        RtlFormat(path, sizeof(path), "%s/etc/passwd", Mount);
+        RtlFormat(text, sizeof(text), "%s:x:1000:1000:%s:/home/%s:/bin/zsh\n", acct, acct, acct);
+        WriteFile(path, text);
+        RtlFormat(path, sizeof(path), "%s/home/%s", Mount, acct); u_mkdir(path);
+        RtlFormat(path, sizeof(path), "%s/home/%s/.config", Mount, acct); u_mkdir(path);
+        RtlFormat(path, sizeof(path), "%s/home/%s/Documents", Mount, acct); u_mkdir(path);
+        RtlFormat(path, sizeof(path), "%s/home/%s/.zshrc", Mount, acct);
+        WriteFile(path, "# ~/.zshrc - personal zsh startup (alias, export, PROMPT=...)\n");
+        RtlFormat(path, sizeof(path), "%s/home/%s/readme.txt", Mount, acct);
+        RtlFormat(text, sizeof(text), "Welcome to Vivid, %s.\n\nThis is your home directory (/home/%s).\nYour settings are in .config.\n", acct, acct);
+        WriteFile(path, text);
+        RtlFormat(path, sizeof(path), "%s/home/%s/.config/desktop.ini", Mount, acct);
         SetIni(path, "layout_ru", Lang ? "1" : "0");
         RtlFormat(path, sizeof(path), "%s/etc/vivid/installed", Mount);
         WriteFile(path, "installed by the Vivid installer\n");

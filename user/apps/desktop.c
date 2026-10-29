@@ -73,7 +73,11 @@ static int DragWin = -1, DragDx, DragDy;
 static int ResizeWin = -1, ResizeEdges, ResizeX0, ResizeY0, ResizeOx, ResizeOy, ResizeCw, ResizeCh, ResizeNw, ResizeNh, ResizeNx, ResizeNy;
 static int GrabWin = -1;
 static bool Locked;                                  /* the lock screen is up */
-static char LockHash[68];                            /* hex SHA-256 of "salt:password", empty = no password */
+static ABI_USER Accts[8];                            /* the accounts, from the kernel */
+static int NAcct, AcctSel;                           /* how many, and the one shown on the lock screen */
+static bool LockPw;                                  /* that account has a password */
+static char PrevUser[24];                            /* who was signed in before: a different user gets fresh settings and no old windows */
+static bool CanLock(void) { return NAcct > 1 || LockPw; }          /* a lock screen makes sense: a password, or somebody else to sign in as */
 static uint32_t SelMask;                              /* selected desktop icons (bit i = Apps[i]) */
 static bool Marquee; static int MqX0, MqY0;          /* rubber-band selection: anchor, the other corner is the pointer */
 static int LastIconIdx = -1; static uint64_t LastIconClick, LastTitleClick; static int LastTitleWin = -1;
@@ -748,7 +752,7 @@ static void DrawStart(CANVAS *v, int ox, int oy)
         int ry = y + 8 + k * 30;
         bool hov = HoverStart == 200 + k;
         if (hov) gfx_round_fill(v, x + 6, ry, START_W - 12, 28, 5, Th.accent, 255);
-        gfx_text_f(v, f, x + 24, ry + (28 - font_height(f)) / 2, k == 0 ? "Lock Screen" : k == 1 ? "Restart" : "Shut Down", hov ? Th.on_accent : (k == 0 && !LockHash[0] ? Th.text3 : Th.text), 255);
+        gfx_text_f(v, f, x + 24, ry + (28 - font_height(f)) / 2, k == 0 ? "Lock Screen" : k == 1 ? "Restart" : "Shut Down", hov ? Th.on_accent : (k == 0 && !CanLock() ? Th.text3 : Th.text), 255);
     }
 }
 
@@ -906,53 +910,53 @@ static int PopupParams(const ANIM *an, bool open, bool fading, int *alpha, int *
 static bool Unlocking;
 static int LockPhase;                                 /* 0 cover (time and date), 1 the cover slides up, 2 sign-in */
 static uint64_t RevealT0;
-static char LockName[24], LockSalt[20], PassBuf[32];
+static char LockName[24], PassBuf[32];
+static void SignedIn(void);
 static int PassLen;
 static uint64_t UnlockT0, ShakeT0;
 
+static void SelectAccount(int i)
+{
+    AcctSel = i;
+    strlcpy(LockName, Accts[i].name, sizeof(LockName));
+    LockPw = Accts[i].has_password != 0;
+    PassLen = 0; PassBuf[0] = 0;
+}
+
 static void LoadUser(void)
 {
-    char buf[256];
-    int fd = u_open("/etc/vivid/user.ini", OPEN_READ);
-    if (fd < 0) return;
-    long n = u_read(fd, buf, sizeof(buf) - 1);
-    u_close(fd);
-    if (n <= 0) return;
-    buf[n] = 0;
-    for (char *line = buf; *line;) {
-        char *nl = strchr(line, '\n');
-        if (nl) *nl = 0;
-        if (!strncmp(line, "name=", 5)) strlcpy(LockName, line + 5, sizeof(LockName));
-        else if (!strncmp(line, "salt=", 5)) strlcpy(LockSalt, line + 5, sizeof(LockSalt));
-        else if (!strncmp(line, "hash=", 5)) strlcpy(LockHash, line + 5, sizeof(LockHash));
-        if (!nl) break;
-        line = nl + 1;
-    }
-    Locked = LockName[0] && LockHash[0];          /* no password set: no lock screen */
+    NAcct = 0;
+    while (NAcct < 8 && u_user_info(&Accts[NAcct], NAcct) == 0) NAcct++;
+    ABI_USER me;
+    bool signed_in = u_user_info(&me, -1) == 0 && me.signed_in;
+    int sel = 0;
+    for (int i = 0; i < NAcct; i++) if (signed_in && !strcmp(Accts[i].name, me.name)) sel = i;
+    if (NAcct) SelectAccount(sel);
+    if (signed_in) strlcpy(PrevUser, me.name, sizeof(PrevUser));
+    Locked = NAcct > 0 && !signed_in;             /* somebody has to sign in first (a single account without a password signs in by itself) */
 }
 
 static void LockNow(void)
 {
-    if (!LockHash[0]) return;
+    if (!CanLock()) return;
     CloseMenus();
+    for (int i = 0; i < NAcct; i++) if (!strcmp(Accts[i].name, PrevUser)) SelectAccount(i);
     Locked = true; Unlocking = false; PassLen = 0; PassBuf[0] = 0; LockPhase = 0;
     DamageAll();
 }
 
 static bool PasswordOk(void)
 {
-    char tmp[64], hex[68];
-    uint8_t h[32];
-    RtlFormat(tmp, sizeof(tmp), "%s:%s", LockSalt, PassBuf);
-    tls_sha256(tmp, strlen(tmp), h);
-    for (int i = 0; i < 32; i++) RtlFormat(hex + 2 * i, 3, "%02x", h[i]);
-    return !strcmp(hex, LockHash);
+    if (u_user_check(LockName, PassBuf, USER_CHECK_LOGIN) != 0) return false;
+    SignedIn();
+    return true;
 }
 
 static void LockKey(int code)
 {
     if (Unlocking) return;
     if (LockPhase == 0) { LockPhase = 1; RevealT0 = Now; DamageAll(); return; }          /* any key lifts the cover */
+    if (code == '\t' && NAcct > 1) { SelectAccount((AcctSel + 1) % NAcct); DamageAll(); return; }          /* Tab: the next account */
     if (code == '\n') {
         if (PasswordOk()) { Unlocking = true; UnlockT0 = Now; PassLen = 0; PassBuf[0] = 0; }
         else { ShakeT0 = Now; PassLen = 0; PassBuf[0] = 0; }
@@ -1064,12 +1068,17 @@ static void DrawLock(CANVAS *v, int ox, int oy)
         char ini[2] = { LockName[0] >= 'a' && LockName[0] <= 'z' ? (char)(LockName[0] - 32) : LockName[0], 0 };
         gfx_text_f(v, xl, cx - gfx_text_wf(xl, ini) / 2, ay - font_height(xl) / 2, ini, 0xFFFFFF, sa);
         gfx_text_f(v, fh, cx - gfx_text_wf(fh, LockName) / 2, ay + 68, LockName, 0xFFFFFF, sa);
+        if (NAcct > 1) {
+            char hint[48];
+            RtlFormat(hint, sizeof(hint), "Tab: switch account (%d of %d)", AcctSel + 1, NAcct);
+            gfx_text_f(v, fs, cx - gfx_text_wf(fs, hint) / 2, ay + 68 + font_height(fh) + 2, hint, 0xFFFFFF, sa * 6 / 10);
+        }
 
         int fx = cx - 140 + shake, fy = ay + 118;
         gfx_round_fill(v, fx, fy, 280, 40, 8, 0xFFFFFF, 60 * sa / 255);
         gfx_round_outline(v, fx, fy, 280, 40, 8, 0xFFFFFF, 130 * sa / 255);
         for (int i = 0; i < PassLen; i++) gfx_circle(v, fx + 20 + i * 13, fy + 20, 4, 0xFFFFFF, sa);
-        if (!PassLen) gfx_text_f(v, f, fx + 16, fy + (40 - font_height(f)) / 2, "Password", 0xFFFFFF, 140 * sa / 255);
+        if (!PassLen) gfx_text_f(v, f, fx + 16, fy + (40 - font_height(f)) / 2, LockPw ? "Password" : "Press Enter to sign in", 0xFFFFFF, 140 * sa / 255);
         else {
             gfx_round_fill(v, fx + 280 - 36, fy + 6, 30, 28, 6, 0xFFFFFF, 200 * sa / 255);
             gfx_line(v, fx + 280 - 30, fy + 20, fx + 280 - 14, fy + 20, 0x202020, sa);
@@ -1381,6 +1390,20 @@ static void ReloadSettings(void)
     BuildWallpaper();
     BroadcastTheme();
     DamageAll();
+}
+
+/* A user signed in on the lock screen: another user's settings replace the current ones and the old user's windows close. */
+static void SignedIn(void)
+{
+    bool changed = strcmp(PrevUser, LockName) != 0;
+    strlcpy(PrevUser, LockName, sizeof(PrevUser));
+    theme_user_refresh();
+    if (!changed) return;
+    for (int i = 0; i < MAX_WIN; i++)
+        if (Wins[i].used) { int32_t id = Wins[i].id; SendTo(&Wins[i], M_CLOSE, &id, sizeof(id)); }
+    u_mkdir(theme_home());
+    u_mkdir(theme_config_dir());
+    ReloadSettings();
 }
 
 static void QuickToggle(int i)
@@ -1832,9 +1855,10 @@ static bool PidAlive(int pid)
 int main(const char *args)
 {
     (void)args;
-    u_mkdir("/home/admin/.config");
+    LoadUser();                                   /* first: it tells which home directory the settings come from */
+    theme_user_refresh();
+    u_mkdir(theme_config_dir());
     theme_load();
-    LoadUser();
     RuLayout = Th.layout_ru;
     if (Th.res_w >= 640 && Th.res_h >= 480) u_set_mode(Th.res_w, Th.res_h);     /* restore the saved video mode */
 

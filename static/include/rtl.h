@@ -30,5 +30,6 @@ int RtlVFormat(char *buf, size_t cap, const char *fmt, va_list ap);
 
 /* Parses an unsigned integer. base 0 = auto (0x prefix = hex). */
 uint64_t RtlParseU64(const char *s, int base, bool *ok);
+void RtlSha256(const void *data, size_t len, uint8_t out[32]);
 
 #endif

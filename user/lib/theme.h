@@ -6,8 +6,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define CONFIG_DIR   "/home/admin/.config"
-#define DESKTOP_INI  CONFIG_DIR "/desktop.ini"
+/* Settings live in ~/.config of the signed-in user (see the account syscalls). */
+const char *theme_home(void);                 /* the signed-in user's home directory */
+const char *theme_config_dir(void);           /* <home>/.config */
+const char *cfg_path(const char *file);       /* <home>/.config/<file>; valid until the next call */
+void theme_user_refresh(void);                /* look up who is signed in again (the desktop calls it after a sign-in) */
+#define DESKTOP_INI  cfg_path("desktop.ini")
 
 typedef struct CFG {
     int  n;

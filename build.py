@@ -270,6 +270,8 @@ def build_image(kernel, apps):
         img.add_file("/boot/static.sys", kernel.read_bytes())
         img.add_file("/etc/vivid/system.ini", system_ini())
         img.add_file("/etc/ssl/roots.bin", roots_bin())
+        img.add_file("/etc/vivid/users.ini", b"[admin]\nuid=1000\nsalt=\nhash=\nhome=/home/admin\n\n")     # accounts; passwords are added with `passwd`
+        img.add_file("/etc/passwd", b"admin:x:1000:1000:admin:/home/admin:/bin/zsh\n")
         img.add_file("/usr/share/sounds/chime.wav", chime_wav())
         for name, path in apps.items():
             img.add_file(("/usr/bin/" if name in SYSTEM_APPS else "/bin/") + name, path.read_bytes())

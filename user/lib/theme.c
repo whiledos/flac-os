@@ -63,7 +63,7 @@ void cfg_seti(CFG *c, const char *key, int v)
 
 bool cfg_save(const CFG *c, const char *path)
 {
-    u_mkdir(CONFIG_DIR);
+    u_mkdir(theme_config_dir());
     int fd = u_open(path, OPEN_WRITE);
     if (fd < 0) return false;
     for (int i = 0; i < c->n; i++) {
@@ -83,6 +83,35 @@ const uint32_t AccentPresets[ACCENT_COUNT] = {
 const char *const AccentNames[ACCENT_COUNT] = { "Jade", "Blue", "Indigo", "Purple", "Pink", "Red", "Orange", "Gold" };
 
 THEME Th;
+
+static ABI_USER Me;
+static bool MeKnown;
+
+void theme_user_refresh(void)
+{
+    MeKnown = u_user_info(&Me, -1) == 0;
+    if (!MeKnown) { strlcpy(Me.name, "admin", sizeof(Me.name)); strlcpy(Me.home, "/home/admin", sizeof(Me.home)); }
+}
+
+const char *theme_home(void)
+{
+    if (!Me.home[0]) theme_user_refresh();
+    return Me.home;
+}
+
+const char *theme_config_dir(void)
+{
+    static char dir[96];
+    RtlFormat(dir, sizeof(dir), "%s/.config", theme_home());
+    return dir;
+}
+
+const char *cfg_path(const char *file)
+{
+    static char path[128];
+    RtlFormat(path, sizeof(path), "%s/.config/%s", theme_home(), file);
+    return path;
+}
 
 void theme_apply(void)
 {
