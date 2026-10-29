@@ -1,0 +1,70 @@
+# Vivid OS
+
+An educational x86-64 operating system. The kernel is called **static** (`static.sys`, C + Rust); the system itself is **Vivid**.
+It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation (script provided, not tested on a live install).
+
+## Features
+
+- **Kernel:** scheduler, ring 3, system calls, virtual memory, object namespace, ATA with bus-master DMA, GPT, VFS + FAT32 (in Rust),
+  network stack (e1000, ARP, IPv4, ICMP, UDP, DNS, DHCP, TCP, sockets), TLS 1.2 client, zsh-like shell.
+- **Graphics:** Bochs VGA and virtio-gpu; a desktop compositor and window manager with a floating top bar, dock, animations,
+  wallpaper blur and a lock screen.
+- **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, no CSS/JS/images), monitor, installer.
+- **Installer:** GPT partitioning, FAT32 format, system copy, user account, language, hostname.
+
+## Requirements
+
+- QEMU (e.g. `scoop install qemu`)
+- LLVM/clang, Rust with the `x86_64-unknown-none` target
+- Python 3 with Pillow, PyMuPDF and `resvg_py`
+- Optional: enable the Windows "Windows Hypervisor Platform" feature (WHPX) for fast QEMU instead of slow TCG
+
+## Build and run
+
+```
+run.bat                 build (incremental) and start QEMU
+run.bat rebuild         rebuild from scratch
+run.bat serial          also attach the kernel log (COM1) to the console
+run.bat install         live system + blank second disk (build\target.img) to install onto
+run.bat installed       boot the installed system (build\target.img)
+set VIVID_VM=vmware     run in VMware Workstation/Player instead
+```
+
+```
+python build.py                          kernel + apps + disk image build/static.img
+python build.py --session console        text console image instead of the desktop
+python build.py mktarget                 blank disk build/target.img (size: VIVID_TARGET_MB, default 64)
+python tools/qtest.py "uname -a" ...     console test over serial (needs --session console)
+python tools/dtest.py ...                desktop test: mouse, keys, screenshot (see the file's docstring)
+```
+
+`run.bat` must keep CRLF line endings.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `static/` | Kernel: `hal`, `ke`, `mm`, `ob`, `io`, `fs`, `net`, `rtl`, `subsys`, and `fat32rs` (Rust FAT32) |
+| `user/` | Userspace SDK (`lib/`), apps (`apps/`, disabled ones in `apps_extra/`), fonts, icons |
+| `boot/limine/` | Bootloader |
+| `tools/` | Python helpers, font and icon sources |
+| `docs/ARCHITECTURE.md` | Architecture notes |
+| `project.md` | Detailed project overview (in Russian) |
+
+## Known limitations
+
+- HTTPS certificates are not verified; random numbers come from a weak source (TSC).
+- The browser has no CSS, JavaScript or images.
+- The home directory is always `/home/admin`.
+- Under VMware video goes through firmware GOP (no resolution change in Settings).
+- `static/include/con.h` has a Windows-reserved name (`CON`); it may fail to check out on Windows.
+
+## Roadmap
+
+- Run Linux applications (ELF and Linux syscall compatibility, static binaries first).
+- Images and CSS in the browser, certificate checks, sound, per-user home directories.
+
+## Licenses of third-party assets
+
+Fluent UI System Icons and Fluent Emoji (MIT), Inter and JetBrains Mono (SIL OFL), MacTahoe icons and cursors, WhiteSur,
+Papirus (GPL-3.0), Limine (BSD-2). License files are next to the sources in `tools/icons_src/` and `boot/limine/`.
