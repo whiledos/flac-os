@@ -619,7 +619,7 @@ int main(int argc, char **argv)
     if (netsurf_register(&table) != NSERROR_OK) { fprintf(stderr, "netsurf: table registration failed\n"); return 1; }
     nslog_init(NULL, &argc, argv);
     if (nsoption_init(set_defaults, &nsoptions, &nsoptions_default) != NSERROR_OK) { fprintf(stderr, "netsurf: options failed\n"); return 1; }
-    nsoption_set_bool(enable_javascript, false);
+    nsoption_set_bool(enable_javascript, true);
     nsoption_set_int(max_fetchers, 4);
     nsoption_set_int(max_fetchers_per_host, 4);
     err = messages_add_from_file(RES "Messages");
