@@ -282,6 +282,9 @@ def netsurf_files():
         files[base + n] = (res / n).read_bytes()
     for n in ("credits.html", "licence.html", "welcome.html"):
         files[base + n] = (res / "en" / n).read_bytes()
+    # Google's results page needs JavaScript; DuckDuckGo's HTML version works without it
+    files[base + "welcome.html"] = (files[base + "welcome.html"].replace(b"https://www.google.co.uk/search", b"https://html.duckduckgo.com/html/")
+                                    .replace(b'value="Google Search" name="btnG"', b'value="Search" name="btnG"'))
     files[base + "user.css"] = b""
     msgs = {}
     for line in (res / "FatMessages").read_text(encoding="utf-8").splitlines():     # en.<platform>.Key:Value, "fb" overrides "all"

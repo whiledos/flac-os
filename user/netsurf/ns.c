@@ -510,7 +510,15 @@ static void Navigate(struct gui_window *gw, const char *text)
     while (*text == ' ') text++;
     if (!*text) return;
     if (strstr(text, "://") || !strncmp(text, "about:", 6) || !strncmp(text, "file:", 5)) snprintf(buf, sizeof(buf), "%s", text);
-    else snprintf(buf, sizeof(buf), "http://%s", text);
+    else if (strchr(text, ' ') || (!strchr(text, '.') && !strchr(text, ':') && strcmp(text, "localhost"))) {      /* words, not an address: search */
+        size_t n = (size_t)snprintf(buf, sizeof(buf), "https://html.duckduckgo.com/html/?q=");
+        for (const unsigned char *s = (const unsigned char *)text; *s && n + 4 < sizeof(buf); s++) {
+            if ((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || *s == '-' || *s == '_' || *s == '.') buf[n++] = (char)*s;
+            else if (*s == ' ') buf[n++] = '+';
+            else n += (size_t)snprintf(buf + n, sizeof(buf) - n, "%%%02X", *s);
+        }
+        buf[n] = 0;
+    } else snprintf(buf, sizeof(buf), "http://%s", text);
     nsurl *url;
     if (nsurl_create(buf, &url) != NSERROR_OK) return;
     browser_window_navigate(gw->bw, url, NULL, BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
