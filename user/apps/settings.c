@@ -30,7 +30,7 @@ static uint64_t LastDraw, PageT0;
 
 static const struct { int w, h; } Modes[] = { { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1366, 768 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 } };
 #define NMODES ((int)(sizeof(Modes) / sizeof(Modes[0])))
-static const char *const WallNames[4] = { "Bloom", "Gradient", "Waves", "Solid" };
+static const char *const WallNames[8] = { "Bloom", "Gradient", "Waves", "Solid", "Aurora", "Dunes", "Silk", "Glow" };
 
 static void Reg(int id, int x, int y, int w, int h)
 {
@@ -201,14 +201,26 @@ static void PageAppearance(void)
     GroupBegin(1);
     y = RowTop();
     int tw = (GW() - 32) / 4;
-    for (int i = 0; i < 4; i++) {
-        int x = GX() + 8 + i * tw;
-        uint32_t base = Th.dark ? 0x0A1412 : 0xE4EEEA;
-        uint32_t col = i == 3 ? gfx_mix(Th.bg, Th.accent, 20) : gfx_mix(base, Th.accent, i == 0 ? 130 : i == 1 ? 170 : 110);
-        gfx_round_fill(c, x, y + 6, tw - 12, ROW_H - 12, 6, col, 255);
-        if (i == Th.wallpaper) gfx_round_outline(c, x - 2, y + 4, tw - 8, ROW_H - 8, 8, Th.accent, 255);
-        gfx_text_c(c, gfx_font(FONT_UI_S), x + (tw - 12) / 2, y + (ROW_H - 12) / 2 - 2, WallNames[i], Th.dark || i == 0 ? Th.text : Th.text);
-        Reg(220 + i, x, y, tw - 8, ROW_H);
+    static const uint32_t PicTop[4] = { 0x070A24, 0x3A1C78, 0xC8E8EE, 0x0A0C1C };         /* stand-ins for the four pictures */
+    static const uint32_t PicBot[4] = { 0x5A2A9A, 0xFF8A64, 0xF2C8D8, 0xC4506A };
+    for (int row = 0; row < 2; row++) {
+        for (int k = 0; k < 4; k++) {
+            int i = row * 4 + k;
+            int x = GX() + 8 + k * tw, ty = y + 6;
+            if (i < 4) {
+                uint32_t base = Th.dark ? 0x0A1412 : 0xE4EEEA;
+                uint32_t col = i == 3 ? gfx_mix(Th.bg, Th.accent, 20) : gfx_mix(base, Th.accent, i == 0 ? 130 : i == 1 ? 170 : 110);
+                gfx_round_fill(c, x, ty, tw - 12, ROW_H - 12, 6, col, 255);
+            } else {
+                gfx_round_fill(c, x, ty, tw - 12, ROW_H - 12, 6, PicTop[k], 255);
+                for (int j = 0; j < ROW_H - 20; j++) gfx_hline(c, x + 4, ty + 4 + j, tw - 20, gfx_mix(PicTop[k], PicBot[k], j * 255 / (ROW_H - 21)));
+                gfx_round_outline(c, x, ty, tw - 12, ROW_H - 12, 6, Th.border, 255);
+            }
+            if (i == Th.wallpaper) gfx_round_outline(c, x - 2, y + 4, tw - 8, ROW_H - 8, 8, Th.accent, 255);
+            gfx_text_c(c, gfx_font(FONT_UI_S), x + (tw - 12) / 2, y + (ROW_H - 12) / 2 - 2, WallNames[i], i >= 4 ? (k == 2 ? 0x20242C : 0xFFFFFF) : Th.text);
+            Reg(220 + i, x, y, tw - 8, ROW_H);
+        }
+        if (row == 0) { GroupEnd(); GroupBegin(1); y = RowTop(); }
     }
     GroupEnd();
 }
@@ -380,7 +392,7 @@ static void Act(int id)
     if (id >= 100 && id < 100 + NPAGES) { Page = id - 100; Scroll = 0; PageT0 = u_ticks(); return; }
     if (id == 200 || id == 201) { Th.dark = id == 201; Changed(); }
     else if (id >= 210 && id < 210 + ACCENT_COUNT) { Th.accent_idx = id - 210; Changed(); }
-    else if (id >= 220 && id < 224) { Th.wallpaper = id - 220; Changed(); }
+    else if (id >= 220 && id < 228) { Th.wallpaper = id - 220; Changed(); }
     else if (id == 230) { Th.desktop_icons = !Th.desktop_icons; Changed(); }
     else if (id == 231) { Th.big_cursor = !Th.big_cursor; Changed(); }
     else if (id == 232) { Th.animations = !Th.animations; Changed(); }

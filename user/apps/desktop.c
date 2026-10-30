@@ -9,6 +9,7 @@
 #include "gui.h"
 #include "cursors.h"
 #include "tls.h"
+#include "img.h"
 
 #ifndef WM_STATS
 #define WM_STATS 0                     /* print frame statistics to the serial log */
@@ -346,8 +347,49 @@ static void BuildBlur(void)
     free(a);
 }
 
+/* The picture wallpapers (modes 4..7): /usr/share/wallpapers/<name>.jpg, scaled to cover the screen (bilinear, centred crop). */
+static const char *const WallFiles[4] = { "aurora", "dunes", "silk", "glow" };
+
+static bool LoadWallpaper(int mode)
+{
+    if (mode < 4 || mode > 7) return false;
+    char path[64];
+    RtlFormat(path, sizeof(path), "/usr/share/wallpapers/%s.jpg", WallFiles[mode - 4]);
+    ABI_STAT st;
+    if (u_stat(path, &st) < 0 || st.size < 100) return false;
+    uint8_t *buf = malloc((size_t)st.size);
+    int fd = u_open(path, OPEN_READ);
+    if (!buf || fd < 0) { free(buf); return false; }
+    size_t have = 0;
+    long n;
+    while (have < st.size && (n = u_read(fd, buf + have, (size_t)st.size - have)) > 0) have += (size_t)n;
+    u_close(fd);
+    IMG im;
+    bool ok = have == st.size && img_decode(buf, have, &im);
+    free(buf);
+    if (!ok) return false;
+    int cw = im.w, ch = im.h;                                           /* the part of the picture that is shown */
+    if ((int64_t)cw * SH > (int64_t)ch * SW) cw = (int)((int64_t)ch * SW / SH); else ch = (int)((int64_t)cw * SH / SW);
+    int ox = (im.w - cw) / 2, oy = (im.h - ch) / 2;
+    for (int y = 0; y < SH; y++) {
+        int64_t fy = (int64_t)oy * 256 + (int64_t)y * ch * 256 / SH;
+        int y0 = (int)(fy >> 8), ty = (int)(fy & 255), y1 = y0 + 1 < im.h ? y0 + 1 : y0;
+        for (int x = 0; x < SW; x++) {
+            int64_t fx = (int64_t)ox * 256 + (int64_t)x * cw * 256 / SW;
+            int x0 = (int)(fx >> 8), tx = (int)(fx & 255), x1 = x0 + 1 < im.w ? x0 + 1 : x0;
+            uint32_t c00 = im.px[(size_t)y0 * im.w + x0], c10 = im.px[(size_t)y0 * im.w + x1];
+            uint32_t c01 = im.px[(size_t)y1 * im.w + x0], c11 = im.px[(size_t)y1 * im.w + x1];
+            Bg.px[(size_t)y * Bg.stride + x] = gfx_mix(gfx_mix(c00, c10, tx), gfx_mix(c01, c11, tx), ty) & 0xFFFFFF;
+        }
+    }
+    img_free(&im);
+    return true;
+}
+
 static void BuildWallpaperRaw(void)
 {
+    if (LoadWallpaper(Th.wallpaper)) return;
+    if (Th.wallpaper >= 4) Th.wallpaper = 0;                              /* the picture is missing: the built-in one */
     int lw = (SW + 3) / 4 + 1, lh = (SH + 3) / 4 + 1;
     uint32_t *lr = u_mmap((size_t)lw * lh * 4);
     if (!lr) { gfx_fill(&Bg, 0, 0, SW, SH, Th.bg); return; }

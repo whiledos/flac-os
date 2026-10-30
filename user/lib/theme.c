@@ -139,7 +139,7 @@ void theme_load(void)
     cfg_load(&c, DESKTOP_INI);
     Th.dark = cfg_geti(&c, "dark", 0) != 0;                  /* light, macOS-like by default */
     Th.accent_idx = cfg_geti(&c, "accent", 2);               /* system blue */
-    Th.wallpaper = cfg_geti(&c, "wallpaper", 0);
+    Th.wallpaper = cfg_geti(&c, "wallpaper", 4);
     Th.align_center = cfg_geti(&c, "taskbar_center", 1) != 0;
     Th.clock24 = cfg_geti(&c, "clock24", 1) != 0;
     Th.show_seconds = cfg_geti(&c, "seconds", 0) != 0;

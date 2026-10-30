@@ -8,7 +8,7 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
 - **Kernel:** scheduler, ring 3, system calls, virtual memory, object namespace, ATA with bus-master DMA, GPT, VFS + FAT32 (in Rust),
   network stack (e1000, ARP, IPv4, ICMP, UDP, DNS, DHCP, TCP, sockets), TLS 1.2 client with certificate verification, zsh-like shell.
 - **Graphics:** Bochs VGA and virtio-gpu; a desktop compositor and window manager with a floating top bar, dock, animations,
-  wallpaper blur and a lock screen.
+  wallpaper blur and a lock screen; four generated picture wallpapers (Aurora, Dunes, Silk, Glow; 	ools/genwallpapers.py).
 - **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, CSS subset, PNG/JPEG/GIF, no JS), monitor, installer.
 - **Linux programs:** static x86-64 ELF and static-PIE binaries run through a Linux syscall layer (files, fork/execve/wait4, pipes, tty).
 - **NetSurf:** the NetSurf 3.11 browser (full HTML5/CSS engine) ported as a Linux static executable with a FlacOS frontend

@@ -329,6 +329,8 @@ def build_image(kernel, apps, extra=None, out="static.img", session=None):
         for font in sorted((USER / "fonts").glob("*.fnt")) + sorted((BUILD / "fonts_win").glob("*.fnt")):     # fonts_win: baked from this PC's Windows fonts, never committed
             img.add_file("/usr/share/fonts/" + font.name, font.read_bytes())
         img.add_file("/usr/share/icons/icons.pak", (USER / "icons" / "icons.pak").read_bytes())
+        for wp in sorted((USER / "wallpapers").glob("*.jpg")):
+            img.add_file("/usr/share/wallpapers/" + wp.name, wp.read_bytes())
         img.mkdir("/var/log")
         if "/home/admin/readme.txt" not in keep_files: img.add_file("/home/admin/readme.txt", README)
         if "/home/admin/.zshrc" not in keep_files: img.add_file("/home/admin/.zshrc", USER_ZSHRC)
