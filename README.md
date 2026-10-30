@@ -15,7 +15,7 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
   (window, HTTP/HTTPS with verified certificates, PNG/JPEG/GIF/BMP and SVG, cookies); optional, built by `tools/netsurf/`.
 - **Sound:** Intel AC97 output (48 kHz stereo); `beep`, `play file.wav`, `volume`; `/dev/dsp` (OSS) for Linux programs.
 - **Users:** several accounts, each with its own `/home/<name>` and `~/.config`; sign-in on the lock screen and in the text console; `useradd`, `passwd`, `userdel`, `su`.
-- **Installer:** GPT partitioning, FAT32 format, system copy, user account, language, hostname.
+- **Installer / Setup:** GPT partitioning, FAT32 format, system copy, user account, language, hostname. uild/setup.img is a separate setup disk\n  (like a Windows install medium): it boots into the installer only, no desktop around it.
 
 ## Requirements
 
@@ -32,6 +32,8 @@ run.bat                 build (incremental) and start QEMU
 run.bat rebuild         rebuild from scratch
 run.bat serial          also attach the kernel log (COM1) to the console
 run.bat install         live system + blank second disk (build\target.img) to install onto
+run.bat setup           FlacOS Setup, like a PC with a blank disk: the setup disk (build\setup.img) boots straight into the installer, Restart now
+                        reboots, and the new system starts from the new disk by itself
 run.bat installed       boot the installed system (build\target.img)
 set FLAC_VM=vmware     run in VMware Workstation/Player instead
 set FLAC_AUDIO=wav:out.wav  record the sound card to a file (default: dsound; none = silent)

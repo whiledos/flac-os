@@ -59,6 +59,7 @@ typedef struct SLOT { int kind, app, icon, top, count; int x; } SLOT;     /* kin
 static WIN  Wins[MAX_WIN];
 static int  Order[MAX_WIN], NOrder;
 static int  NextId = 1;
+static bool SetupMode;                           /* session=setup: only the setup program, centred on the wallpaper, no menu bar, dock or icons */
 
 static ABI_FB Fb;
 static uint32_t *FbPx;
@@ -1101,7 +1102,7 @@ static void Compose(int rx, int ry, int rw, int rh)
     CANVAS v = { Bb.px + (size_t)ry * Bb.stride + rx, rw, rh, Bb.stride };
     gfx_blit(&v, 0, 0, &(CANVAS){ Bg.px + (size_t)ry * Bg.stride + rx, rw, rh, Bg.stride }, 0, 0, rw, rh);
 
-    DrawDesktopIcons(&v, rx, ry);
+    if (!SetupMode) DrawDesktopIcons(&v, rx, ry);
 
     int top = TopVisible();
     for (int i = 0; i < NOrder; i++) {
@@ -1126,15 +1127,14 @@ static void Compose(int rx, int ry, int rw, int rh)
     }
 
     LayoutTaskbar();
-    DrawTaskbar(&v, rx, ry);
-    DrawDock(&v, rx, ry);
-    if (StartOpen || StartFade) {
+    if (!SetupMode) { DrawTaskbar(&v, rx, ry); DrawDock(&v, rx, ry); }
+    if (!SetupMode && (StartOpen || StartFade)) {
         int al, sl;
         if (PopupParams(&StartAnim, StartOpen, StartFade, &al, &sl))
             DrawPopupFx(&v, rx, ry, StartX(), StartY(), START_W, START_H, al, sl, DrawStart);
         else if (StartOpen) DrawStart(&v, rx, ry);
     }
-    if (QuickOpen || QuickFade) {
+    if (!SetupMode && (QuickOpen || QuickFade)) {
         int al, sl;
         if (PopupParams(&QuickAnim, QuickOpen, QuickFade, &al, &sl))
             DrawPopupFx(&v, rx, ry, QuickX(), QuickY(), QUICK_W, QUICK_H, al, sl, DrawQuick);
@@ -1578,6 +1578,7 @@ static void MouseButtonsChanged(uint32_t old)
         return;
     }
 
+    if (SetupMode) goto setup_hit;                  /* no menus, bar or dock while setting up */
     /* menus first */
     int prev_mode = StartOpen ? StartMode : -1;
     if (StartOpen) {
@@ -1620,14 +1621,15 @@ static void MouseButtonsChanged(uint32_t old)
         return;
     }
 
+setup_hit:;
     int part = 0;
     int idx = HitWin(Mx, My, &part);
     if (idx >= 0) {
         WIN *w = &Wins[idx];
         Raise(idx);
         if (part == 4) { int32_t id = w->id; SendTo(w, M_CLOSE, &id, sizeof(id)); }
-        else if (part == 2) Minimize(idx);
-        else if (part == 3) ToggleMaximize(idx);
+        else if (part == 2) { if (!SetupMode) Minimize(idx); }
+        else if (part == 3) { if (!SetupMode) ToggleMaximize(idx); }
         else if (part >= 10) {
             if (w->pending) return;
             ResizeWin = idx; ResizeEdges = part - 10;
@@ -1785,6 +1787,7 @@ static void OnMessage(const ABI_MSG *m)
             int n = NOrder;
             w->x = imin(110 + n * 32, imax(0, SW - OuterW(w)));
             w->y = imin(TB_H + 40 + n * 32, imax(TB_H, SH - OuterH(w)));
+            if (SetupMode) { w->x = imax(0, (SW - OuterW(w)) / 2); w->y = imax(0, (SH - OuterH(w)) / 2); }
             int old = TopVisible();
             if (old >= 0) { SendFocus(old, 0); DamageWin(&Wins[old]); }
             Order[NOrder++] = slot;
@@ -1870,10 +1873,18 @@ int main(const char *args)
     Bb = (CANVAS){ u_mmap((size_t)SW * SH * 4), SW, SH, SW };
     Bg = (CANVAS){ u_mmap((size_t)SW * SH * 4), SW, SH, SW };
     if (!Bb.px || !Bg.px) return 1;
+    {   /* "session=setup" in /etc/flac/system.ini: this is a setup disk */
+        char ini[256];
+        int fd = u_open("/etc/flac/system.ini", OPEN_READ);
+        long n = fd >= 0 ? u_read(fd, ini, sizeof(ini) - 1) : 0;
+        if (fd >= 0) u_close(fd);
+        if (n > 0) { ini[n] = 0; for (const char *s = ini; *s; s++) if (!strncmp(s, "session=setup", 13)) SetupMode = true; }
+    }
     BuildWallpaper();
     Mx = SW / 2; My = SH / 2;
     DamageAll();
     Flush();
+    if (SetupMode) u_spawn("installer", "setup");
 
     uint64_t last_check = 0, last_frame = 0, stats_t = 0, flush_ms = 0;
     int last_stamp = -1, frames = 0;

@@ -5,6 +5,7 @@ rem   run.bat rebuild    always rebuild first
 rem   run.bat serial     also attach the serial console (COM1) to this window
 rem   run.bat install    start the live system with a blank second disk (build\target.img) to install onto
 rem   run.bat installed  start the installed system (build\target.img) on its own
+rem   run.bat setup      boot the FlacOS Setup disk (build\setup.img) like a PC with a blank disk: install, restart, and the new system starts
 setlocal
 set "ROOT=%~dp0"
 set "SCOOP_DIR=%SCOOP%"
@@ -39,7 +40,8 @@ rem ---- build ----
 rem always run the (incremental) build so a stale image from an older version is never started
 if /i "%~1"=="rebuild" python "%ROOT%build.py" clean
 echo Building...
-python "%ROOT%build.py" || ( echo Build failed. & exit /b 1 )
+if /i "%~1"=="setup" ( python "%ROOT%build.py" setup ) else ( python "%ROOT%build.py" )
+if errorlevel 1 ( echo Build failed. & exit /b 1 )
 
 rem ---- firmware (UEFI) ----
 set "CODE=%QEMU_DIR%share\edk2-x86_64-code.fd"
@@ -51,6 +53,14 @@ set "SERIAL="
 if /i "%~1"=="serial" set "SERIAL=-serial stdio"
 set "DISK0=%ROOT%build\static.img"
 set "DISK1="
+set "EXTRA="
+if /i "%~1"=="setup" (
+    if exist "%ROOT%build\target.img" del /q "%ROOT%build\target.img"
+    python "%ROOT%build.py" mktarget
+    set "DISK0=%ROOT%build\setup.img"
+    set "DISK1=-drive file=%ROOT%build\target.img,format=raw,if=ide,index=1"
+    set "EXTRA=-no-reboot"
+)
 if /i "%~1"=="install" python "%ROOT%build.py" mktarget
 if /i "%~1"=="install" set "DISK1=-drive file=%ROOT%build\target.img,format=raw,if=ide,index=1"
 if /i "%~1"=="installed" set "DISK0=%ROOT%build\target.img"
@@ -68,6 +78,21 @@ if errorlevel 1 (
     echo Enable "Windows Hypervisor Platform" in "Turn Windows features on or off" for a smooth desktop.
     call :run tcg
 )
+rem ---- Setup restarts the machine when it is done: QEMU exits, and the new system starts from the new disk ----
+if /i not "%~1"=="setup" goto :end
+python "%ROOT%build.py" isinstalled
+if errorlevel 1 (
+    echo Setup did not finish; nothing was installed.
+    goto :end
+)
+echo.
+echo Setup finished. Restarting from the new disk...
+set "DISK0=%ROOT%build\target.img"
+set "DISK1="
+set "EXTRA="
+call :run "whpx,kernel-irqchip=off"
+if errorlevel 1 call :run tcg
+:end
 endlocal
 exit /b 0
 
@@ -77,5 +102,5 @@ exit /b 0
   -drive if=pflash,format=raw,file="%VARS%" ^
   -drive file="%DISK0%",format=raw,if=ide,index=0 %DISK1% ^
   -netdev user,id=net0 -device e1000,netdev=net0 ^
-  -vga none -device virtio-vga,xres=1280,yres=800 -audiodev dsound,id=snd0 -device AC97,audiodev=snd0 -display gtk,grab-on-hover=on,zoom-to-fit=off,show-menubar=off %SERIAL%
+  -vga none -device virtio-vga,xres=1280,yres=800 -audiodev dsound,id=snd0 -device AC97,audiodev=snd0 -display gtk,grab-on-hover=on,zoom-to-fit=off,show-menubar=off %SERIAL% %EXTRA%
 exit /b %errorlevel%

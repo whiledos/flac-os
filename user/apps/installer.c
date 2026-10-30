@@ -31,6 +31,7 @@ static int NList, Cur;
 static uint64_t BytesTotal, BytesDone;
 static char Msg[160], Mount[40];
 static bool Configured;
+static bool SetupMode;                              /* started by the desktop of a setup disk: a full installer without a system around it */
 static uint8_t Buf[CHUNK * 512];
 
 /* ---- helpers --------------------------------------------------------------------------------------------- */
@@ -282,6 +283,8 @@ static void Work(void)
         WriteFile(path, text);
         RtlFormat(path, sizeof(path), "%s/home/%s/.config/desktop.ini", Mount, acct);
         SetIni(path, "layout_ru", Lang ? "1" : "0");
+        RtlFormat(path, sizeof(path), "%s/etc/flac/system.ini", Mount);
+        SetIni(path, "session", "desktop");                           /* the installed system starts the desktop, not the setup program */
         RtlFormat(path, sizeof(path), "%s/etc/flac/installed", Mount);
         WriteFile(path, "installed by the FlacOS installer\n");
         Configured = true;
@@ -372,9 +375,9 @@ static void Draw(void)
     int bx = Win->w - 36 - 130, by = Win->h - 60;
     switch (Step) {
     case S_WELCOME:
-        Title("Install FlacOS", "Set up the system on another disk of this computer.");
-        Para(112, "The installer partitions the disk you choose, formats it, copies the system to it and creates your account. Everything on that disk is erased.", Th.text);
-        Para(200, "You can keep using the live system; the installed copy starts on its own when the computer boots from that disk.", Th.text2);
+        Title(SetupMode ? "Welcome to FlacOS Setup" : "Install FlacOS", "Set up the system on another disk of this computer.");
+        Para(112, "Setup partitions the disk you choose, formats it, copies the system to it and creates your account. Everything on that disk is erased.", Th.text);
+        Para(200, SetupMode ? "When it is done, Setup restarts the computer and FlacOS starts from the new disk." : "You can keep using the live system; the installed copy starts on its own when the computer boots from that disk.", Th.text2);
         Button(bx, by, 130, "Continue", true, 1);
         break;
     case S_DISK:
@@ -454,9 +457,14 @@ static void Draw(void)
     case S_DONE:
         Title("FlacOS is installed", "The system is ready.");
         Para(112, Configured ? "Your account was created and the new system is ready to start." : "The system was copied; some settings could not be applied.", Th.text);
-        Para(176, "Shut down, then start the computer from the new disk (run.bat installed).", Th.text2);
-        Button(bx - 140, by, 130, "Close", false, 0);
-        Button(bx, by, 130, "Shut Down", true, 1);
+        if (SetupMode) {
+            Para(176, "Setup will now restart the computer and start FlacOS from the new disk. Remove the setup disk if the computer boots from it again.", Th.text2);
+            Button(bx, by, 130, "Restart now", true, 1);
+        } else {
+            Para(176, "Shut down, then start the computer from the new disk (run.bat installed).", Th.text2);
+            Button(bx - 140, by, 130, "Close", false, 0);
+            Button(bx, by, 130, "Shut Down", true, 1);
+        }
         break;
     default:
         Title("Installation failed", 0);
@@ -493,7 +501,7 @@ static void Next(void)
     case S_LANG: Step = S_ACCOUNT; break;
     case S_ACCOUNT: if (User[0] && Host[0]) Step = S_READY; break;
     case S_READY: Begin(); break;
-    case S_DONE: u_power(0); break;
+    case S_DONE: u_power(SetupMode ? 1 : 0); break;
     default: break;
     }
 }
@@ -521,8 +529,8 @@ static void TypeInto(int code)
 
 int main(const char *args)
 {
-    (void)args;
-    Win = gui_create(760, 500, "Install FlacOS");
+    SetupMode = args && args[0] == 's';          /* "setup" */
+    Win = SetupMode ? gui_create(860, 560, "FlacOS Setup") : gui_create(760, 500, "Install FlacOS");
     if (!Win) return 1;
     gui_set_icon(Win, ICON_INSTALL);
     gui_set_translucent(Win);
@@ -534,7 +542,7 @@ int main(const char *args)
         bool busy = Step == S_INSTALL;
         int got = gui_next(Win, &ev, busy ? 0 : 0xFFFFFFFF);
         if (got) {
-            if (ev.type == EV_CLOSE) { if (!busy) break; continue; }
+            if (ev.type == EV_CLOSE) { if (!busy && !SetupMode) break; continue; }
             if (ev.type == EV_MOUSE) {
                 Hover = HitTest(ev.x, ev.y);
                 if ((ev.buttons & 1) && !(Prev & 1) && Hover >= 0 && !busy) {
@@ -543,7 +551,7 @@ int main(const char *args)
                     else if (Hover >= 20) Sel = Hover - 20;
                     else if (Hover == 1) Next();
                     else if (Hover == 0) {
-                        if (Step == S_DONE || Step == S_ERROR) break;
+                        if (Step == S_DONE || Step == S_ERROR) { if (SetupMode) u_power(1); break; }
                         Back();
                     }
                 }

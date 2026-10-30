@@ -82,14 +82,14 @@ static void ShellThread(void *arg)
 
 bool ConInteractive;
 
-/* /etc/flac/system.ini: "session=desktop" starts the GUI, anything else the text console. */
+/* /etc/flac/system.ini: "session=desktop" starts the GUI, "session=setup" the GUI in setup mode, anything else the text console. */
 static bool DesktopSession(void)
 {
     char buf[512];
     size_t got = 0;
     if (!ST_SUCCESS(VfsRead("/etc/flac/system.ini", 0, buf, sizeof(buf) - 1, &got))) return false;
     buf[got] = 0;
-    return strstr(buf, "session=desktop") != 0;
+    return strstr(buf, "session=desktop") != 0 || strstr(buf, "session=setup") != 0;      /* setup: the desktop starts the installer */
 }
 
 void KiInitializeSystem(void)

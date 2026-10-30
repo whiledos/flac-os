@@ -214,3 +214,7 @@ SHA-256 PRF, extended master secret); сертификаты не проверя
 ## Установка и вход
 
 Приложение installer (Applications → Install FlacOS) разбивает выбранный диск (GPT + раздел ESP), форматирует FAT32, монтирует новый том (SYS_DISK_RESCAN: разделы появляются как /mnt/hd<N+8>p1), копирует систему по файлам и создаёт учётную запись (/etc/flac/users.ini: имя в нижнем регистре, соль, SHA-256 пароля; /etc/passwd) с домашним каталогом /home/<имя> и язык. Запись на системный диск ядро запрещает. Рабочий стол при наличии пароля показывает экран блокировки (меню FlacOS → Lock Screen). Диск работает через bus-master DMA контроллера PIIX (PIO — запасной путь). При старте виден сплэш; при панике и в консольной сессии HalVgpuRelease возвращает экран прошивочному фреймбуферу.
+
+## Диск установки (Setup)
+
+python build.py setup собирает uild/setup.img - тот же образ, но с session=setup в /etc/flac/system.ini. Ядро для setup запускает рабочий стол (ke/main.c), а он (pps/desktop.c, SetupMode) не рисует верхнюю панель, док и значки, не позволяет сворачивать окно и сам запускает installer setup по центру экрана. Установщик (pps/installer.c, SetupMode) копирует систему на выбранный диск, создаёт учётную запись и записывает в новый system.ini session=desktop; кнопка «Restart now» вызывает u_power(1). un.bat setup запускает QEMU с setup.img и пустым 	arget.img и с -no-reboot; когда QEMU завершается, python build.py isinstalled проверяет /etc/flac/installed на новом диске, и система стартует уже с него.

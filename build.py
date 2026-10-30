@@ -4,6 +4,7 @@
     python build.py            build kernel + disk image
     python build.py run        build and start QEMU (window)
     python build.py run -s     ... with the serial console attached to this terminal
+    python build.py setup       also build build/setup.img, the FlacOS Setup disk (boots straight into the installer; run.bat setup)
     python build.py clean
 
 Tools (clang, ld.lld, cargo, qemu) are looked up on PATH, then in the scoop
@@ -217,9 +218,9 @@ Try:   ls -l   cat readme.txt   echo hello > hi.txt   grep -n FlacOS readme.txt
 SESSION = "desktop"                # "desktop" starts the GUI, "console" the text shell (--session console)
 
 
-def system_ini():
+def system_ini(session=None):
     return ("; FlacOS system configuration\n[boot]\nkernel=/boot/static.sys\n"
-            "console=framebuffer,serial\nsession=%s\n" % SESSION).encode()
+            "console=framebuffer,serial\nsession=%s\n" % (session or SESSION)).encode()
 
 HOSTNAME = b"flac\n"
 
@@ -295,13 +296,14 @@ def netsurf_files():
     return files, exe
 
 
-def build_image(kernel, apps, extra=None):
+def build_image(kernel, apps, extra=None, out="static.img", session=None):
+    """out: the disk image in build/; session "setup" makes the setup disk (the installer starts instead of the desktop)."""
     import mkimage
-    print("  IMG ", (BUILD / "static.img").relative_to(ROOT))
+    print("  IMG ", (BUILD / out).relative_to(ROOT))
 
     # Settings and documents live in /home/admin: carry them over from the previous image instead of wiping them
     import fatread
-    keep_files, keep_dirs = fatread.extract_tree(BUILD / "static.img", "/home/admin")
+    keep_files, keep_dirs = fatread.extract_tree(BUILD / out, "/home/admin") if out == "static.img" else ({}, [])
     if keep_files:
         print("  KEEP %d file(s) from /home/admin" % len(keep_files))
 
@@ -312,7 +314,7 @@ def build_image(kernel, apps, extra=None):
         img.add_file("/EFI/BOOT/limine.conf", LIMINE_CONF.encode())
         img.add_file("/limine.conf", LIMINE_CONF.encode())
         img.add_file("/boot/static.sys", kernel.read_bytes())
-        img.add_file("/etc/flac/system.ini", system_ini())
+        img.add_file("/etc/flac/system.ini", system_ini(session))
         for path, data in (extra or {}).items():
             img.add_file(path, data)
         img.add_file("/etc/ssl/roots.bin", roots_bin())
@@ -338,10 +340,10 @@ def build_image(kernel, apps, extra=None):
         img.mkdir("/mnt")
         return img
 
-    mkimage.write_disk(BUILD / "static.img", make, DISK_SECTORS)
+    mkimage.write_disk(BUILD / out, make, DISK_SECTORS)
 
 
-def build():
+def build(setup=False):
     BUILD.mkdir(exist_ok=True)
     objs = build_c()
     lib = build_rust()
@@ -353,6 +355,8 @@ def build():
     if ns_exe:
         apps["netsurf"] = ns_exe
     build_image(kernel, apps, ns_files)
+    if setup:
+        build_image(kernel, apps, ns_files, out="setup.img", session="setup")
     print("ok: %s (%d KiB)" % (kernel.relative_to(ROOT), kernel.stat().st_size // 1024))
 
 
@@ -382,7 +386,7 @@ def qemu_args(headless=False, serial="stdio", extra=None):
         qemu_exe, *accel_args, "-machine", "pc", "-m", "256M", "-cpu", "qemu64,-svm",
         "-drive", "if=pflash,format=raw,readonly=on,file=%s" % code,
         "-drive", "if=pflash,format=raw,file=%s" % vars_dst,
-        "-drive", "file=%s,format=raw,if=ide,index=0" % (BUILD / ("target.img" if os.environ.get("FLAC_MODE") == "installed" else "static.img")),
+        "-drive", "file=%s,format=raw,if=ide,index=0" % (BUILD / {"installed": "target.img", "setup": "setup.img"}.get(os.environ.get("FLAC_MODE"), "static.img")),
         "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
         # QEMU refreshes the display at 30 Hz by default no matter how fast the guest draws: that was the "30 Hz" look
         "-vga", "none", "-device", "virtio-vga,xres=1280,yres=800",
@@ -394,7 +398,7 @@ def qemu_args(headless=False, serial="stdio", extra=None):
     else:
         backend = "%s,id=snd0" % audio
     args += ["-audiodev", backend, "-device", "AC97,audiodev=snd0"]
-    if os.environ.get("FLAC_MODE") == "install":              # a blank second disk to install onto
+    if os.environ.get("FLAC_MODE") in ("install", "setup"):   # a blank second disk to install onto
         make_target()
         args += ["-drive", "file=%s,format=raw,if=ide,index=1" % (BUILD / "target.img")]
     args += ["-display", "none", "-no-reboot"] if headless else ["-name", "FlacOS"]
@@ -415,9 +419,13 @@ def main():
     if cmd == "mktarget":
         make_target()
         return
-    if cmd not in ("build", "run", "vmware"):
+    if cmd == "isinstalled":                      # exit status 0 when build/target.img holds a finished installation
+        import fatread
+        files, _ = fatread.extract_tree(BUILD / "target.img", "/etc/flac")
+        sys.exit(0 if "/etc/flac/installed" in files else 1)
+    if cmd not in ("build", "run", "vmware", "setup"):
         sys.exit(__doc__)
-    build()
+    build(setup=cmd == "setup")
     if cmd == "vmware":
         sys.path.insert(0, str(ROOT / "tools"))
         import vmware
