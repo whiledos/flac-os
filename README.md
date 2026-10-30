@@ -53,7 +53,7 @@ python tools/netsurf/fetch.py            download NetSurf and its libraries into
 python tools/netsurf/build.py            build build/netsurf/netsurf; python build.py then puts it in the image
 ```
 
-NetSurf starts from Applications > NetSurf, or `netsurf <address>` in the terminal. JavaScript (Duktape) runs while a page loads: DOM, `document.write`, `innerHTML`, JSON; changes made later by timers or clicks are not redrawn. Safari-style window (address pill, tab bar from two tabs; Ctrl+T new tab, Ctrl+W close); PNG and JPEG
+NetSurf starts from Applications > NetSurf, or `netsurf <address>` in the terminal. JavaScript (Duktape) runs while a page loads: DOM, `document.write`, `innerHTML`, JSON; changes made later by timers or clicks are not redrawn. Safari-style window (address pill with a bookmark star, tab bar from two tabs; Ctrl+T new tab, Ctrl+W close, Ctrl+D bookmark, Ctrl+B bookmarks and history); PNG and JPEG
 go through the FlacOS decoders (`user/lib/img.c`, `user/netsurf/vimg.c`).
 
 `run.bat` must keep CRLF line endings.

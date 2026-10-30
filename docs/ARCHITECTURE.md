@@ -132,6 +132,9 @@ Rust-crate `static_fat32` собирается как `staticlib` для `x86_64
   заливку `vgui_path_fill`; CSS `mask-image` не поддерживается). Окно в стиле Safari: панель с кнопками и адресной «таблеткой» (имя сайта по центру, замок для https, загрузка бежит по её нижнему краю) и полоса вкладок под ней, видимая от двух вкладок (до 8; рисуется в `vgui.c`, состояние вкладки - в `struct gui_window` в
   `ns.c`; Ctrl+T, Ctrl+W, ссылки с новой вкладкой открываются в ней), без JavaScript;
   запуск: Applications → NetSurf или `netsurf <адрес>`.
+  Закладки и история: `ns.c` хранит их в `~/.config/bookmarks.txt` и `history.txt` (звезда в адресной «таблетке», Ctrl+D; кнопка-список и Ctrl+B).
+  Страницы `flac:bookmarks` и `flac:history` строит `ns_flac_page` (тема светлая или тёмная по системной), а отдаёт их собственный fetcher схемы
+  `flac:` в `ns_fetch.c` (`flac:remove-bookmark?N` и `flac:clear-history` ведут редиректом обратно).
   JavaScript: Duktape из дерева NetSurf и 223 DOM-привязки, которые генерирует `nsgenbind` из `.bnd` и WebIDL (`tools/netsurf/build.py`:
   `build_nsgenbind` собирает генератор через `zig cc` для Windows, парсеры делают bison и flex - `scoop install winflexbison`; в исходниках
   генератора правится имя временного файла: на Windows `name.` теряет точку и совпадает с результатом). Скрипты выполняются при загрузке

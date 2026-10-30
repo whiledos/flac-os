@@ -38,6 +38,8 @@
 #include "desktop/gui_table.h"
 #include "content/fetch.h"
 
+#include <stdarg.h>
+
 #include "vgui.h"
 
 #define RES "/usr/share/netsurf/"
@@ -365,6 +367,216 @@ static struct gui_window *Gw;                    /* the tab in front */
 static unsigned MouseButtons;
 static int MouseX, MouseY;
 
+/* ---- bookmarks and history ------------------------------------------------------------------------------------------ */
+
+/* Saved in ~/.config/bookmarks.txt ("address<TAB>title") and history.txt ("date<TAB>address<TAB>title"). The pages that show them are
+ * built here and served to NetSurf as flac:bookmarks and flac:history by the "flac" fetcher in ns_fetch.c. */
+#define MAX_BM   300
+#define MAX_HIST 400
+static struct { char url[512], title[96]; } Bm[MAX_BM];
+static int NBm;
+static struct { char url[512], title[96], when[20]; } Hist[MAX_HIST];     /* oldest first */
+static int NHist;
+
+static const char *ConfigFile(const char *name)
+{
+    static char p[240];
+    snprintf(p, sizeof(p), "%s/%s", vgui_config_dir(), name);
+    return p;
+}
+
+static void Flatten(char *s) { for (; *s; s++) if (*s == '\t' || *s == '\n' || *s == '\r') *s = ' '; }
+
+static void SaveBookmarks(void)
+{
+    FILE *f = fopen(ConfigFile("bookmarks.txt"), "w");
+    if (!f) return;
+    for (int i = 0; i < NBm; i++) fprintf(f, "%s\t%s\n", Bm[i].url, Bm[i].title);
+    fclose(f);
+}
+
+static void SaveHistory(void)
+{
+    FILE *f = fopen(ConfigFile("history.txt"), "w");
+    if (!f) return;
+    for (int i = 0; i < NHist; i++) fprintf(f, "%s\t%s\t%s\n", Hist[i].when, Hist[i].url, Hist[i].title);
+    fclose(f);
+}
+
+static void LoadLists(void)
+{
+    char line[1200];
+    FILE *f = fopen(ConfigFile("bookmarks.txt"), "r");
+    if (f) {
+        while (NBm < MAX_BM && fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *tab = strchr(line, '\t');
+            if (!tab) continue;
+            *tab = 0;
+            snprintf(Bm[NBm].url, sizeof(Bm[NBm].url), "%s", line);
+            snprintf(Bm[NBm].title, sizeof(Bm[NBm].title), "%s", tab + 1);
+            NBm++;
+        }
+        fclose(f);
+    }
+    f = fopen(ConfigFile("history.txt"), "r");
+    if (f) {
+        while (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *t1 = strchr(line, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+            if (!t2) continue;
+            *t1 = 0; *t2 = 0;
+            if (NHist == MAX_HIST) { memmove(Hist, Hist + 1, sizeof(Hist[0]) * (MAX_HIST - 1)); NHist--; }
+            snprintf(Hist[NHist].when, sizeof(Hist[NHist].when), "%s", line);
+            snprintf(Hist[NHist].url, sizeof(Hist[NHist].url), "%s", t1 + 1);
+            snprintf(Hist[NHist].title, sizeof(Hist[NHist].title), "%s", t2 + 1);
+            NHist++;
+        }
+        fclose(f);
+    }
+}
+
+static int FindBookmark(const char *url)
+{
+    for (int i = 0; i < NBm; i++) if (!strcmp(Bm[i].url, url)) return i;
+    return -1;
+}
+
+static void UpdateStar(void) { vgui_set_bookmarked(Gw && Gw->url[0] && FindBookmark(Gw->url) >= 0); }
+
+static bool Recordable(const char *url) { return url[0] && strncmp(url, "flac:", 5) && strncmp(url, "about:", 6); }
+
+static void AddHistory(const char *url, const char *title)
+{
+    if (!Recordable(url)) return;
+    if (NHist && !strcmp(Hist[NHist - 1].url, url)) return;                  /* a reload is not a new visit */
+    if (NHist == MAX_HIST) { memmove(Hist, Hist + 1, sizeof(Hist[0]) * (MAX_HIST - 1)); NHist--; }
+    snprintf(Hist[NHist].url, sizeof(Hist[NHist].url), "%s", url);
+    snprintf(Hist[NHist].title, sizeof(Hist[NHist].title), "%s", title && title[0] ? title : url);
+    vgui_now(Hist[NHist].when, sizeof(Hist[NHist].when));
+    Flatten(Hist[NHist].title);
+    FILE *f = fopen(ConfigFile("history.txt"), "a");
+    if (f) { fprintf(f, "%s\t%s\t%s\n", Hist[NHist].when, Hist[NHist].url, Hist[NHist].title); fclose(f); }
+    NHist++;
+}
+
+static void ToggleBookmark(void)
+{
+    if (!Gw || !Recordable(Gw->url)) return;
+    int at = FindBookmark(Gw->url);
+    if (at >= 0) {
+        memmove(Bm + at, Bm + at + 1, sizeof(Bm[0]) * (size_t)(NBm - at - 1));
+        NBm--;
+        vgui_set_status("Bookmark removed");
+    } else if (NBm < MAX_BM) {
+        snprintf(Bm[NBm].url, sizeof(Bm[NBm].url), "%s", Gw->url);
+        snprintf(Bm[NBm].title, sizeof(Bm[NBm].title), "%s", Gw->title[0] ? Gw->title : Gw->url);
+        Flatten(Bm[NBm].title);
+        NBm++;
+        vgui_set_status("Bookmark added");
+    }
+    SaveBookmarks();
+    UpdateStar();
+    Gw->dirty = true;                                               /* redraw the chrome: the star changed */
+}
+
+struct Out { char *p; size_t n, cap; };
+
+static void Put(struct Out *o, const char *fmt, ...)
+{
+    for (;;) {
+        va_list ap;
+        va_start(ap, fmt);
+        int w = vsnprintf(o->p ? o->p + o->n : NULL, o->cap - o->n, fmt, ap);
+        va_end(ap);
+        if (w < 0) return;
+        if (o->p && (size_t)w < o->cap - o->n) { o->n += (size_t)w; return; }
+        o->cap = o->cap ? o->cap * 2 : 4096;
+        while (o->cap - o->n <= (size_t)w) o->cap *= 2;
+        char *np = realloc(o->p, o->cap);
+        if (!np) return;
+        o->p = np;
+    }
+}
+
+static void Esc(struct Out *o, const char *s)
+{
+    for (; *s; s++) {
+        if (*s == '<') Put(o, "&lt;");
+        else if (*s == '>') Put(o, "&gt;");
+        else if (*s == '&') Put(o, "&amp;");
+        else if (*s == '"') Put(o, "&quot;");
+        else Put(o, "%c", *s);
+    }
+}
+
+static void PageHead(struct Out *o, const char *title, const char *which)
+{
+    bool dark = vgui_dark();
+    Put(o, "<!doctype html><html><head><meta charset=\"utf-8\"><title>%s</title><style>"
+           "body{font-family:sans-serif;max-width:760px;margin:28px auto;padding:0 18px;background:%s;color:%s}"
+           "h1{font-size:28px;margin:0 0 6px}a{color:%s;text-decoration:none}"
+           ".nav{margin:0 0 22px;padding:0 0 12px;border-bottom:1px solid %s}.nav a{margin-right:18px;font-size:15px}"
+           ".sel{font-weight:bold;color:%s}.row{padding:9px 0;border-bottom:1px solid %s}"
+           ".t{font-size:16px}.u{font-size:12px;color:%s}.w{font-size:12px;color:%s;float:right;margin-left:12px}"
+           ".none{color:%s;padding:24px 0}</style></head><body>",
+        title, dark ? "#1e1e20" : "#ffffff", dark ? "#eeeeee" : "#222222", dark ? "#8ab4ff" : "#0b57d0",
+        dark ? "#3a3a3c" : "#dddddd", dark ? "#ffffff" : "#000000", dark ? "#2e2e30" : "#eeeeee",
+        dark ? "#8a8a8e" : "#777777", dark ? "#8a8a8e" : "#777777", dark ? "#8a8a8e" : "#777777");
+    Put(o, "<h1>%s</h1><p class=\"nav\"><a class=\"%s\" href=\"flac:bookmarks\">Bookmarks</a><a class=\"%s\" href=\"flac:history\">History</a></p>",
+        title, !strcmp(which, "b") ? "sel" : "", !strcmp(which, "h") ? "sel" : "");
+}
+
+/* The pages of the flac: scheme. Returns the HTML (malloc), or NULL with *redirect set to where the browser goes next. */
+char *ns_flac_page(const char *what, const char **redirect)
+{
+    static struct Out o;
+    *redirect = NULL;
+    if (!strncmp(what, "remove-bookmark?", 16)) {
+        int i = atoi(what + 16);
+        if (i >= 0 && i < NBm) { memmove(Bm + i, Bm + i + 1, sizeof(Bm[0]) * (size_t)(NBm - i - 1)); NBm--; SaveBookmarks(); UpdateStar(); }
+        *redirect = "flac:bookmarks";
+        return NULL;
+    }
+    if (!strncmp(what, "clear-history", 13)) {
+        NHist = 0;
+        SaveHistory();
+        *redirect = "flac:history";
+        return NULL;
+    }
+    o.n = 0;
+    if (!strncmp(what, "history", 7)) {
+        PageHead(&o, "History", "h");
+        if (!NHist) Put(&o, "<p class=\"none\">No pages visited yet.</p>");
+        else {
+            Put(&o, "<p><a href=\"flac:clear-history\">Clear history</a></p>");
+            for (int i = NHist - 1; i >= 0; i--) {
+                Put(&o, "<div class=\"row\"><span class=\"w\">%s</span><a class=\"t\" href=\"", Hist[i].when);
+                Esc(&o, Hist[i].url);
+                Put(&o, "\">");
+                Esc(&o, Hist[i].title);
+                Put(&o, "</a><br><span class=\"u\">");
+                Esc(&o, Hist[i].url);
+                Put(&o, "</span></div>");
+            }
+        }
+    } else {
+        PageHead(&o, "Bookmarks", "b");
+        if (!NBm) Put(&o, "<p class=\"none\">No bookmarks yet. Press the star in the address bar (Ctrl+D) to add the page you are on.</p>");
+        for (int i = 0; i < NBm; i++) {
+            Put(&o, "<div class=\"row\"><span class=\"w\"><a href=\"flac:remove-bookmark?%d\">Remove</a></span><a class=\"t\" href=\"", i);
+            Esc(&o, Bm[i].url);
+            Put(&o, "\">");
+            Esc(&o, Bm[i].title);
+            Put(&o, "</a><br><span class=\"u\">");
+            Esc(&o, Bm[i].url);
+            Put(&o, "</span></div>");
+        }
+    }
+    Put(&o, "</body></html>");
+    return o.p ? strdup(o.p) : strdup("");
+}
+
 static void UpdateExtent(struct gui_window *gw)
 {
     int w = 0, h = 0;
@@ -402,6 +614,7 @@ static void Front(struct gui_window *gw)
     vgui_set_title(buf);
     vgui_set_scroll(gw->sy, gw->ch);
     RefreshTabs();
+    UpdateStar();
 }
 
 static struct gui_window *gw_create(struct browser_window *bw, struct gui_window *existing, gui_window_create_flags flags)
@@ -455,7 +668,7 @@ static nserror gw_event(struct gui_window *gw, enum gui_window_event ev)
 {
     switch (ev) {
     case GW_EVENT_START_THROBBER: gw->loading = true; break;
-    case GW_EVENT_STOP_THROBBER: gw->loading = false; break;
+    case GW_EVENT_STOP_THROBBER: gw->loading = false; AddHistory(gw->url, gw->title); break;
     case GW_EVENT_UPDATE_EXTENT: UpdateExtent(gw); gw->dirty = true; break;
     case GW_EVENT_NEW_CONTENT: gw->sx = gw->sy = 0; gw->cw = gw->ch = 0; gw->dirty = true; break;
     default: break;
@@ -476,7 +689,7 @@ static void gw_set_title(struct gui_window *gw, const char *title)
 static nserror gw_set_url(struct gui_window *gw, struct nsurl *url)
 {
     snprintf(gw->url, sizeof(gw->url), "%s", nsurl_access(url));
-    if (gw == Gw) vgui_set_url(gw->url);
+    if (gw == Gw) { vgui_set_url(gw->url); UpdateStar(); }
     return NSERROR_OK;
 }
 
@@ -511,7 +724,7 @@ static void Navigate(struct gui_window *gw, const char *text)
     char buf[600];
     while (*text == ' ') text++;
     if (!*text) return;
-    if (strstr(text, "://") || !strncmp(text, "about:", 6) || !strncmp(text, "file:", 5)) snprintf(buf, sizeof(buf), "%s", text);
+    if (strstr(text, "://") || !strncmp(text, "about:", 6) || !strncmp(text, "file:", 5) || !strncmp(text, "flac:", 5)) snprintf(buf, sizeof(buf), "%s", text);
     else if (strchr(text, ' ') || (!strchr(text, '.') && !strchr(text, ':') && strcmp(text, "localhost"))) {      /* words, not an address: search */
         size_t n = (size_t)snprintf(buf, sizeof(buf), "https://html.duckduckgo.com/html/?q=");
         for (const unsigned char *s = (const unsigned char *)text; *s && n + 4 < sizeof(buf); s++) {
@@ -636,6 +849,7 @@ int main(int argc, char **argv)
     else if (start[0] == '/') snprintf(buf, sizeof(buf), "file://%s", start);
     else snprintf(buf, sizeof(buf), "http://%s", start);
     if (nsurl_create(buf, &url) != NSERROR_OK) { fprintf(stderr, "netsurf: bad address\n"); return 1; }
+    LoadLists();
     struct browser_window *bw;
     err = browser_window_create(BW_CREATE_HISTORY, url, NULL, NULL, &bw);
     nsurl_unref(url);
@@ -668,6 +882,8 @@ int main(int argc, char **argv)
                 else if (ev.code == VT_TAB_SELECT) { if (ev.x >= 0 && ev.x < NTabs && Tabs[ev.x] != Gw) Front(Tabs[ev.x]); }
                 else if (ev.code == VT_TAB_CLOSE) { if (ev.x >= 0 && ev.x < NTabs) browser_window_destroy(Tabs[ev.x]->bw); }
                 else if (ev.code == VT_TAB_NEW) NewTab(NETSURF_HOMEPAGE);
+                else if (ev.code == VT_BOOKMARK) ToggleBookmark();
+                else if (ev.code == VT_BOOKMARKS) NewTab("flac:bookmarks");
                 break;
             }
             if (Quit) break;

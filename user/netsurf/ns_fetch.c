@@ -394,8 +394,103 @@ bool vfetch_busy(void)
     return false;
 }
 
+/* ---- the flac: scheme: pages the browser builds itself (bookmarks, history), see ns_flac_page in ns.c --------------------------- */
+
+struct lfetch {
+    struct fetch *parent;
+    nsurl *url;
+    bool done, zombie, released;
+    struct lfetch *next;
+};
+
+static struct lfetch *LActive;
+static bool LPolling;
+char *ns_flac_page(const char *what, const char **redirect);
+
+static void *LSetup(struct fetch *parent, nsurl *url, bool only_2xx, bool downgrade_tls, const char *post_urlenc,
+                    const struct fetch_multipart_data *post_multipart, const char **headers)
+{
+    (void)only_2xx; (void)downgrade_tls; (void)post_urlenc; (void)post_multipart; (void)headers;
+    struct lfetch *f = calloc(1, sizeof(*f));
+    if (!f) return NULL;
+    f->parent = parent;
+    f->url = nsurl_ref(url);
+    return f;
+}
+
+static bool LStart(void *h) { struct lfetch *f = h; f->next = LActive; LActive = f; return true; }
+
+static void LRelease(struct lfetch *f)
+{
+    if (f->released) return;
+    f->released = true;
+    fetch_remove_from_queues(f->parent);
+}
+
+static void LAbort(void *h) { struct lfetch *f = h; f->done = true; LRelease(f); }
+
+static void LFree(void *h)
+{
+    struct lfetch *f = h;
+    LRelease(f);
+    if (LPolling) { f->zombie = true; return; }
+    for (struct lfetch **pp = &LActive; *pp; pp = &(*pp)->next)
+        if (*pp == f) { *pp = f->next; break; }
+    nsurl_unref(f->url);
+    free(f);
+}
+
+static void LPoll(lwc_string *scheme)
+{
+    (void)scheme;
+    LPolling = true;
+    for (struct lfetch *f = LActive, *next; f; f = next) {
+        next = f->next;
+        if (f->done || f->zombie) continue;
+        f->done = true;
+        const char *u = nsurl_access(f->url), *redirect = NULL;
+        char *html = ns_flac_page(!strncmp(u, "flac:", 5) ? u + 5 : u, &redirect);
+        LRelease(f);
+        fetch_msg m;
+        if (redirect) {
+            m.type = FETCH_REDIRECT;
+            m.data.redirect = redirect;
+            fetch_send_callback(&m, f->parent);
+            free(html);
+            continue;
+        }
+        static const char type[] = "Content-Type: text/html; charset=utf-8\r\n";
+        fetch_set_http_code(f->parent, 200);
+        m.type = FETCH_HEADER;
+        m.data.header_or_data.buf = (const uint8_t *)type;
+        m.data.header_or_data.len = sizeof(type) - 1;
+        fetch_send_callback(&m, f->parent);
+        m.type = FETCH_DATA;
+        m.data.header_or_data.buf = (const uint8_t *)html;
+        m.data.header_or_data.len = strlen(html);
+        fetch_send_callback(&m, f->parent);
+        m.type = FETCH_FINISHED;
+        fetch_send_callback(&m, f->parent);
+        free(html);
+    }
+    LPolling = false;
+    for (struct lfetch *f = LActive, *next; f; f = next) {            /* freed by the core while we were polling */
+        next = f->next;
+        if (f->zombie) LFree(f);
+    }
+}
+
 nserror vfetch_register(void)
 {
+    static const struct fetcher_operation_table lops = {
+        .initialise = Initialise, .acceptable = Acceptable, .setup = LSetup, .start = LStart, .abort = LAbort,
+        .free = LFree, .poll = LPoll, .fdset = Fdset, .finalise = Finalise,
+    };
+    lwc_string *flac;
+    if (lwc_intern_string("flac", 4, &flac) != lwc_error_ok) return NSERROR_NOMEM;
+    nserror lerr = fetcher_add(flac, &lops);
+    if (lerr != NSERROR_OK) return lerr;
+
     static const struct fetcher_operation_table ops = {
         .initialise = Initialise, .acceptable = Acceptable, .setup = Setup, .start = Start, .abort = Abort,
         .free = Free, .poll = Poll, .fdset = Fdset, .finalise = Finalise,

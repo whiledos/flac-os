@@ -20,21 +20,24 @@ static int NTabs, ActiveTab, HoverTab = -1;                     /* HoverTab: -1 
 static int TopH(void) { return TB_H + (NTabs > 1 ? TAB_H : 0); }
 #define TOP_H TopH()
 
-/* toolbar buttons: 0 back, 1 forward, 2 reload (inside the address pill), 3 home, 4 new tab */
-#define NBTN 5
+/* toolbar buttons: 0 back, 1 forward, 2 reload and 6 bookmark star (both inside the address pill), 3 home, 4 new tab, 5 bookmarks and history */
+#define NBTN 7
+static bool Bookmarked;
 static int BtnX(int i)
 {
-    int pill_end = Win->w - 100;
+    int pill_end = Win->w - 148;
     switch (i) {
     case 0: return 12;
     case 1: return 50;
     case 2: return pill_end - 38;
     case 3: return Win->w - 92;
-    default: return Win->w - 52;
+    case 4: return Win->w - 52;
+    case 5: return Win->w - 132;
+    default: return pill_end - 74;
     }
 }
 static int PillX(void) { return 96; }
-static int PillW(void) { int w = Win->w - 96 - 100; return w < 120 ? 120 : w; }
+static int PillW(void) { int w = Win->w - 96 - 148; return w < 200 ? 200 : w; }
 
 /* ---- window ---------------------------------------------------------------------------------------------------- */
 
@@ -75,6 +78,16 @@ static int TabW(void)
 }
 static int TabX0(void) { return (Win->w - TabW() * NTabs) / 2; }
 
+void vgui_set_bookmarked(int on) { Bookmarked = on != 0; }
+const char *vgui_config_dir(void) { u_mkdir(theme_config_dir()); return theme_config_dir(); }
+int vgui_dark(void) { return Th.dark; }
+void vgui_now(char *out, size_t cap)
+{
+    ABI_TIME t;
+    u_time(&t);
+    RtlFormat(out, cap, "%04u-%02u-%02u %02u:%02u", (unsigned)t.year, (unsigned)t.month, (unsigned)t.day, (unsigned)t.hour, (unsigned)t.minute);
+}
+
 void vgui_set_scroll(int y, int h) { ScrollY = y; ContentH = h; }
 void vgui_set_hover(int x, int y) { HoverX = x; HoverY = y; }
 
@@ -101,12 +114,13 @@ void vgui_draw_chrome(void)
     /* toolbar */
     gfx_fill(c, 0, 0, Win->w, TB_H, Th.bg);
     gfx_hline(c, 0, TB_H - 1, Win->w, Th.border);
-    bool enabled[NBTN] = { CanBack, CanForward, true, true, true };
-    int icons[NBTN] = { ICON_ARROW_L, ICON_ARROW_R, Loading ? ICON_CLOSE : ICON_RELOAD, ICON_HOME, ICON_PLUS };
+    bool enabled[NBTN] = { CanBack, CanForward, true, true, true, true, true };
+    int icons[NBTN] = { ICON_ARROW_L, ICON_ARROW_R, Loading ? ICON_CLOSE : ICON_RELOAD, ICON_HOME, ICON_PLUS, ICON_LIST, ICON_STAR };
     for (int i = 0; i < NBTN; i++) {
         int bx = BtnX(i);
-        if (HoverBtn == i && enabled[i] && i != 2) gfx_round_fill(c, bx, 8, 34, 32, 8, Th.hover, 255);
-        if (i != 2) ui_icon(c, icons[i], bx + 17, 24, 17, enabled[i] ? Th.text : Th.text3);
+        if (i == 2 || i == 6) continue;                                 /* drawn inside the pill below */
+        if (HoverBtn == i && enabled[i]) gfx_round_fill(c, bx, 8, 34, 32, 8, Th.hover, 255);
+        ui_icon(c, icons[i], bx + 17, 24, 17, enabled[i] ? Th.text : Th.text3);
     }
     int px = PillX(), pw = PillW();
     gfx_round_fill(c, px, 8, pw, 32, 10, UrlFocus ? Th.surface : Th.layer, 255);
@@ -120,7 +134,10 @@ void vgui_draw_chrome(void)
     int rx = BtnX(2);
     if (HoverBtn == 2) gfx_circle(c, rx + 17, 24, 13, Th.hover, 255);
     ui_icon(c, icons[2], rx + 17, 24, 15, Th.text2);
-    int tx = px + 16, tw = pw - 16 - 44;
+    int sx = BtnX(6);
+    if (HoverBtn == 6) gfx_circle(c, sx + 17, 24, 13, Th.hover, 255);
+    ui_icon(c, ICON_STAR, sx + 17, 24, 15, Bookmarked ? Th.accent : Th.text3);
+    int tx = px + 16, tw = pw - 16 - 84;
     if (UrlFocus) {
         if (UrlSel) {
             int w = gfx_text_wf(f, UrlText);
@@ -231,6 +248,8 @@ int vgui_next(VEV *ev, unsigned timeout_ms)
     case EV_KEY:
         if (UrlFocus) { UrlKey(ev, g.code, g.mods); return ev->type != V_NONE; }
         if ((g.mods & 2) && g.code == 12) { UrlFocus = true; UrlSel = true; return 0; }          /* Ctrl+L */
+        if ((g.mods & 2) && g.code == 4) { ev->type = V_TOOLBAR; ev->code = VT_BOOKMARK; return 1; }       /* Ctrl+D */
+        if ((g.mods & 2) && g.code == 2) { ev->type = V_TOOLBAR; ev->code = VT_BOOKMARKS; return 1; }      /* Ctrl+B */
         if ((g.mods & 2) && g.code == 20) { ev->type = V_TOOLBAR; ev->code = VT_TAB_NEW; return 1; }       /* Ctrl+T */
         if ((g.mods & 2) && g.code == 23) { ev->type = V_TOOLBAR; ev->code = VT_TAB_CLOSE; ev->x = ActiveTab; return 1; }   /* Ctrl+W */
         if ((g.mods & 2) && g.code == 18) { ev->type = V_TOOLBAR; ev->code = VT_RELOAD; return 1; }   /* Ctrl+R */
@@ -248,7 +267,7 @@ int vgui_next(VEV *ev, unsigned timeout_ms)
             for (int i = 0; i < NBTN; i++) if (g.x >= BtnX(i) && g.x < BtnX(i) + 34 && g.y >= 8 && g.y < 40) HoverBtn = i;
             if (down) {
                 if (HoverBtn >= 0) {
-                    static const int codes[NBTN] = { VT_BACK, VT_FORWARD, VT_RELOAD, VT_HOME, VT_TAB_NEW };
+                    static const int codes[NBTN] = { VT_BACK, VT_FORWARD, VT_RELOAD, VT_HOME, VT_TAB_NEW, VT_BOOKMARKS, VT_BOOKMARK };
                     ev->type = V_TOOLBAR; ev->code = codes[HoverBtn];
                     return 1;
                 }
