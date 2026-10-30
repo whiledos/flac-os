@@ -44,6 +44,7 @@ struct vfetch {
     long body_seen;
     char *location;
     bool sent_headers;
+    bool released;                               /* taken out of the core's fetch ring (frees a slot for queued fetches) */
     struct vfetch *next;
 };
 
@@ -86,6 +87,14 @@ static void CloseConn(struct vfetch *f)
     if (f->sock >= 0) { vnet_close(f->sock); f->sock = -1; }
 }
 
+/* The core counts a fetch against its limits until the fetcher says it is finished; without this the queue stalls. */
+static void Release(struct vfetch *f)
+{
+    if (f->released) return;
+    f->released = true;
+    fetch_remove_from_queues(f->parent);
+}
+
 static void Abort(void *handle)
 {
     struct vfetch *f = handle;
@@ -102,6 +111,7 @@ static void Unlink(struct vfetch *f)
 static void Free(void *handle)
 {
     struct vfetch *f = handle;
+    Release(f);
     if (Polling) { f->zombie = true; f->aborted = true; CloseConn(f); return; }       /* released after the poll loop */
     Unlink(f);
     CloseConn(f);
@@ -117,6 +127,7 @@ static void Fail(struct vfetch *f, const char *why)
     msg.type = FETCH_ERROR;
     msg.data.error = why;
     CloseConn(f);
+    Release(f);
     f->state = ST_DONE;
     if (!f->aborted) fetch_send_callback(&msg, f->parent);
 }
@@ -189,6 +200,7 @@ static void Finished(struct vfetch *f)
     fetch_msg msg;
     msg.type = FETCH_FINISHED;
     CloseConn(f);
+    Release(f);
     f->state = ST_DONE;
     if (!f->aborted) fetch_send_callback(&msg, f->parent);
 }
@@ -236,14 +248,14 @@ static void ProcessHeaders(struct vfetch *f, size_t end)
     }
     if (f->aborted) return;
     fetch_msg m;
-    if (f->http_code == 304) { m.type = FETCH_NOTMODIFIED; CloseConn(f); f->state = ST_DONE; fetch_send_callback(&m, f->parent); return; }
+    if (f->http_code == 304) { m.type = FETCH_NOTMODIFIED; CloseConn(f); Release(f); f->state = ST_DONE; fetch_send_callback(&m, f->parent); return; }
     if (f->http_code >= 300 && f->http_code < 400 && f->location) {
         m.type = FETCH_REDIRECT; m.data.redirect = f->location;
-        CloseConn(f); f->state = ST_DONE; fetch_send_callback(&m, f->parent); return;
+        CloseConn(f); Release(f); f->state = ST_DONE; fetch_send_callback(&m, f->parent); return;
     }
     if (f->http_code == 401) {
         m.type = FETCH_AUTH; m.data.auth.realm = "";
-        CloseConn(f); f->state = ST_DONE; fetch_send_callback(&m, f->parent); return;
+        CloseConn(f); Release(f); f->state = ST_DONE; fetch_send_callback(&m, f->parent); return;
     }
     if (f->only_2xx && (f->http_code < 200 || f->http_code > 299)) { Fail(f, messages_get("Not2xx")); return; }
     f->state = ST_BODY;
@@ -340,7 +352,12 @@ static void Poll(lwc_string *scheme)
 static int Fdset(lwc_string *scheme, fd_set *r, fd_set *w, fd_set *e) { (void)scheme; (void)r; (void)w; (void)e; return -1; }
 
 /* true while any transfer is in progress (the main loop polls faster then) */
-bool vfetch_busy(void) { return Active != NULL; }
+bool vfetch_busy(void)
+{
+    for (struct vfetch *f = Active; f; f = f->next)
+        if (f->state != ST_DONE && !f->zombie) return true;       /* the core may keep a finished fetch around for a while */
+    return false;
+}
 
 nserror vfetch_register(void)
 {

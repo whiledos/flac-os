@@ -117,7 +117,19 @@ Rust-crate `static_fat32` собирается как `staticlib` для `x86_64
   `pipe/pipe2` (блокирующее чтение/запись, EOF и EPIPE), `dup2` с закрытием целевого fd, `FD_CLOEXEC`, `kill` самому себе.
   Статический PIE (ET_DYN без интерпретатора) грузится по адресу 4 МиБ и перемещает себя сам. В текстовой консоли
   stdin/stdout — терминал (`TCGETS`, `TIOCGWINSZ`). Не поддержаны: потоки, сигналы, динамический линковщик.
-  Тесты: `user/linux/lhello.c`, `lfiles.c`, `lfork.c`, `lpie.c` (`/bin/l*`).
+  Тесты: `user/linux/lhello.c`, `lfiles.c`, `lfork.c`, `lpie.c` (`/bin/l*`); настоящая libc (musl) проверяется
+  `user/linux/musl/mhello.c` (собирается `zig cc -target x86_64-linux-musl -static`).
+  Системные вызовы Vivid доступны Linux-программам под номерами `1000 + n` (`VividSyscall`).
+* **NetSurf** (`tools/netsurf/`, `user/netsurf/`): браузер NetSurf 3.11 с полноценным движком HTML5/CSS, собранный как
+  один статический Linux-исполняемый файл. `fetch.py` скачивает исходники и библиотеки (libcss, libdom, hubbub, ...)
+  в `third_party/` (в репозитории их нет), `build.py` собирает всё через `zig cc` без make/perl/gperf (генерируемые
+  таблицы делает сам скрипт) и линкует `build/netsurf/netsurf`; `build.py` образа кладёт его в `/bin`. Фронтенд:
+  `vgui.c` (окно, панель, шрифты, рисование с clip, сокеты и TLS из SDK Vivid; заголовки только Vivid), `ns.c`
+  (таблицы NetSurf: окно, plotters, bitmap, layout, таймеры, главный цикл; заголовки только NetSurf), `ns_fetch.c`
+  (fetcher http/https: сокеты ядра, TLS с проверкой сертификатов, chunked, редиректы, cookie; по завершении fetch
+  надо вызвать `fetch_remove_from_queues`, иначе очередь ядра NetSurf встаёт), `vimg.c` (обработчики PNG и JPEG на
+  `user/lib/img.c` вместо libpng/libjpeg; GIF и BMP — libnsgif/libnsbmp). Один экземпляр окна, без JavaScript;
+  запуск: Applications → NetSurf или `netsurf <адрес>`.
 * **IPC** (`ke/proc.c`): у процесса почтовый ящик из 64-байтовых сообщений; shared memory — сегменты
   физических страниц, отображаемые в несколько процессов.
 * **Ввод**: клавиатура и PS/2-мышь (с колесом) по IRQ 1/12 в кольцевые буферы.

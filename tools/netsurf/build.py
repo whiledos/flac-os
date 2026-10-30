@@ -220,7 +220,7 @@ def build():
 
 CORE_DEFS = [
     "-std=c99", "-D_POSIX_C_SOURCE=200809L", "-D_XOPEN_SOURCE=700", "-D_BSD_SOURCE", "-D_DEFAULT_SOURCE", "-D_NETBSD_SOURCE",
-    "-DWITH_UTF8PROC", "-DWITH_BMP", "-DWITH_GIF", "-Dnsvivid",
+    "-DWITH_UTF8PROC", "-DWITH_BMP", "-DWITH_GIF", "-DWITH_PNG", "-DWITH_JPEG", "-Dnsvivid",
     '-DNETSURF_UA_FORMAT_STRING="Mozilla/5.0 (%s) NetSurf/%d.%d"', '-DNETSURF_HOMEPAGE="about:welcome"',
     "-DNETSURF_LOG_LEVEL=WARNING", '-DNETSURF_BUILTIN_LOG_FILTER="(level:WARNING || cat:jserrors)"',
     '-DNETSURF_BUILTIN_VERBOSE_FILTER="(level:VERBOSE || cat:jserrors)"',
@@ -269,8 +269,8 @@ def build_vivid_side():
 
 def build_frontend():
     """user/netsurf/ns.c and ns_fetch.c (NetSurf side), compiled with the NetSurf includes."""
-    flags = CORE_DEFS + core_includes() + ["-I" + str(ROOT / "user" / "netsurf")]
-    files = [FRONTEND / "ns.c", FRONTEND / "ns_fetch.c"]
+    flags = CORE_DEFS + core_includes() + ["-I" + str(ROOT / "user" / "netsurf"), "-I" + str(ROOT / "user" / "lib")]
+    files = [FRONTEND / "ns.c", FRONTEND / "ns_fetch.c", FRONTEND / "vimg.c"]
     jobs = [(f, OUT / "obj" / "frontend" / (f.name + ".o"), flags) for f in files]
     print("frontend:")
     return compile_all(jobs)

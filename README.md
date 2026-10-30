@@ -11,6 +11,8 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
   wallpaper blur and a lock screen.
 - **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, CSS subset, PNG/JPEG/GIF, no JS), monitor, installer.
 - **Linux programs:** static x86-64 ELF and static-PIE binaries run through a Linux syscall layer (files, fork/execve/wait4, pipes, tty).
+- **NetSurf:** the NetSurf 3.11 browser (full HTML5/CSS engine) ported as a Linux static executable with a Vivid frontend
+  (window, HTTP/HTTPS with verified certificates, PNG/JPEG/GIF/BMP, cookies); optional, built by `tools/netsurf/`.
 - **Sound:** Intel AC97 output (48 kHz stereo); `beep`, `play file.wav`, `volume`; `/dev/dsp` (OSS) for Linux programs.
 - **Users:** several accounts, each with its own `/home/<name>` and `~/.config`; sign-in on the lock screen and in the text console; `useradd`, `passwd`, `userdel`, `su`.
 - **Installer:** GPT partitioning, FAT32 format, system copy, user account, language, hostname.
@@ -20,6 +22,7 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
 - QEMU (e.g. `scoop install qemu`)
 - LLVM/clang, Rust with the `x86_64-unknown-none` target
 - Python 3 with Pillow, PyMuPDF and `resvg_py`
+- Optional, for NetSurf and other Linux programs: [Zig](https://ziglang.org) (`scoop install zig`; used as `zig cc -target x86_64-linux-musl`)
 - Optional: enable the Windows "Windows Hypervisor Platform" feature (WHPX) for fast QEMU instead of slow TCG
 
 ## Build and run
@@ -41,6 +44,14 @@ python build.py mktarget                 blank disk build/target.img (size: VIVI
 python tools/qtest.py "uname -a" ...     console test over serial (needs --session console)
 python tools/dtest.py ...                desktop test: mouse, keys, screenshot (see the file's docstring)
 ```
+
+```
+python tools/netsurf/fetch.py            download NetSurf and its libraries into third_party/ (not stored in the repository)
+python tools/netsurf/build.py            build build/netsurf/netsurf; python build.py then puts it in the image
+```
+
+NetSurf starts from Applications > NetSurf, or `netsurf <address>` in the terminal. No JavaScript; one window; PNG and JPEG
+go through the Vivid decoders (`user/lib/img.c`, `user/netsurf/vimg.c`).
 
 `run.bat` must keep CRLF line endings.
 

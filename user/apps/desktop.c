@@ -49,7 +49,7 @@ typedef struct APP { const char *label, *prog; int icon; } APP;
 
 static const APP Apps[] = {
     { "Terminal", "terminal", ICON_TERMINAL }, { "Files", "files", ICON_FOLDER }, { "Notepad", "notepad", ICON_NOTEPAD }, { "Calculator", "calculator", ICON_CALC },
-    { "Browser", "browser", ICON_BROWSER }, { "System Monitor", "monitor", ICON_CHART },
+    { "Browser", "browser", ICON_BROWSER }, { "NetSurf", "netsurf", ICON_BROWSER }, { "System Monitor", "monitor", ICON_CHART },
     { "Settings", "settings", ICON_GEAR }, { "Install Vivid", "installer", ICON_INSTALL },
 };
 #define NAPPS ((int)(sizeof(Apps) / sizeof(Apps[0])))
