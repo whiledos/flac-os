@@ -184,7 +184,66 @@ static nserror pl_polygon(const struct redraw_context *ctx, const plot_style_t *
 
 static nserror pl_path(const struct redraw_context *ctx, const plot_style_t *st, const float *p, unsigned n, const float t[6])
 {
-    (void)ctx; (void)st; (void)p; (void)n; (void)t;
+    (void)ctx;
+    /* Flatten the path (move/line/cubic bezier/close, the format of the plotter API) into contours in page coordinates. */
+    size_t cap = 256, np = 0;
+    float *pts = malloc(cap * 2 * sizeof(float));
+    unsigned ncont = 0, ccap = 16;
+    unsigned *counts = malloc(ccap * sizeof(unsigned));
+    if (!pts || !counts) { free(pts); free(counts); return NSERROR_NOMEM; }
+    size_t start = 0;
+    float cx = 0, cy = 0;
+#define TX(x, y) (t[0] * (x) + t[2] * (y) + t[4])
+#define TY(x, y) (t[1] * (x) + t[3] * (y) + t[5])
+#define PUSH(px, py) do { if (np == cap) { cap *= 2; pts = realloc(pts, cap * 2 * sizeof(float)); if (!pts) { free(counts); return NSERROR_NOMEM; } } \
+                          pts[2 * np] = (px); pts[2 * np + 1] = (py); np++; } while (0)
+#define END_CONTOUR() do { if (np > start) { if (ncont == ccap) { ccap *= 2; counts = realloc(counts, ccap * sizeof(unsigned)); if (!counts) { free(pts); return NSERROR_NOMEM; } } \
+                                              counts[ncont++] = (unsigned)(np - start); } start = np; } while (0)
+    for (unsigned i = 0; i < n;) {
+        int cmd = (int)p[i];
+        if (cmd == PLOTTER_PATH_MOVE && i + 2 < n + 0) {
+            END_CONTOUR();
+            cx = p[i + 1]; cy = p[i + 2];
+            PUSH(TX(cx, cy), TY(cx, cy));
+            i += 3;
+        } else if (cmd == PLOTTER_PATH_LINE && i + 2 < n + 0) {
+            cx = p[i + 1]; cy = p[i + 2];
+            PUSH(TX(cx, cy), TY(cx, cy));
+            i += 3;
+        } else if (cmd == PLOTTER_PATH_BEZIER && i + 6 < n + 0) {
+            float x0 = cx, y0 = cy, x1 = p[i + 1], y1 = p[i + 2], x2 = p[i + 3], y2 = p[i + 4], x3 = p[i + 5], y3 = p[i + 6];
+            for (int s = 1; s <= 12; s++) {
+                float u = s / 12.0f, v = 1 - u;
+                float bx = v * v * v * x0 + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u * x3;
+                float by = v * v * v * y0 + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u * u * u * y3;
+                PUSH(TX(bx, by), TY(bx, by));
+            }
+            cx = x3; cy = y3;
+            i += 7;
+        } else if (cmd == PLOTTER_PATH_CLOSE) {
+            END_CONTOUR();
+            i += 1;
+        } else break;
+    }
+    END_CONTOUR();
+#undef TX
+#undef TY
+#undef PUSH
+#undef END_CONTOUR
+    if (st->fill_colour != NS_TRANSPARENT && st->fill_type != PLOT_OP_TYPE_NONE)
+        vgui_path_fill(pts, counts, ncont, RGB_OF(st->fill_colour));
+    if (st->stroke_colour != NS_TRANSPARENT && st->stroke_type != PLOT_OP_TYPE_NONE) {
+        int w = plot_style_fixed_to_int(st->stroke_width);
+        if (w < 1) w = 1;
+        size_t base = 0;
+        for (unsigned c = 0; c < ncont; c++) {
+            for (unsigned k = 0; k + 1 < counts[c]; k++)
+                vgui_line((int)pts[2 * (base + k)], (int)pts[2 * (base + k) + 1], (int)pts[2 * (base + k + 1)], (int)pts[2 * (base + k + 1) + 1], RGB_OF(st->stroke_colour), w, 0);
+            base += counts[c];
+        }
+    }
+    free(pts);
+    free(counts);
     return NSERROR_OK;
 }
 

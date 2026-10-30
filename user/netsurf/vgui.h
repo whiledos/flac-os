@@ -54,6 +54,8 @@ void     vgui_fill(int x, int y, int w, int h, unsigned rgb, int alpha);
 void     vgui_line(int x0, int y0, int x1, int y1, unsigned rgb, int width, int dash);
 void     vgui_disc(int cx, int cy, int r, unsigned rgb, int fill);
 void     vgui_polygon(const int *xy, unsigned n, unsigned rgb);
+/* even-odd fill of several closed contours, anti-aliased; xy holds x, y floats, counts[i] points per contour */
+void     vgui_path_fill(const float *xy, const unsigned *counts, unsigned ncont, unsigned rgb);
 /* RGBA bytes (R, G, B, A in memory), sw x sh, drawn into dw x dh at (dx, dy); with repeat the image tiles the clip */
 void     vgui_blit_rgba(const uint32_t *src, int sw, int sh, int dx, int dy, int dw, int dh, unsigned bg_rgb, int repeat_x, int repeat_y);
 

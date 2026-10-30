@@ -124,3 +124,4 @@ desktop/textinput.c
 desktop/gui_factory.c
 desktop/save_pdf.c
 desktop/font_haru.c
+content/handlers/image/svg.c

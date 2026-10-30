@@ -12,7 +12,7 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
 - **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, CSS subset, PNG/JPEG/GIF, no JS), monitor, installer.
 - **Linux programs:** static x86-64 ELF and static-PIE binaries run through a Linux syscall layer (files, fork/execve/wait4, pipes, tty).
 - **NetSurf:** the NetSurf 3.11 browser (full HTML5/CSS engine) ported as a Linux static executable with a Vivid frontend
-  (window, HTTP/HTTPS with verified certificates, PNG/JPEG/GIF/BMP, cookies); optional, built by `tools/netsurf/`.
+  (window, HTTP/HTTPS with verified certificates, PNG/JPEG/GIF/BMP and SVG, cookies); optional, built by `tools/netsurf/`.
 - **Sound:** Intel AC97 output (48 kHz stereo); `beep`, `play file.wav`, `volume`; `/dev/dsp` (OSS) for Linux programs.
 - **Users:** several accounts, each with its own `/home/<name>` and `~/.config`; sign-in on the lock screen and in the text console; `useradd`, `passwd`, `userdel`, `su`.
 - **Installer:** GPT partitioning, FAT32 format, system copy, user account, language, hostname.

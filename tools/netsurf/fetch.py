@@ -25,6 +25,7 @@ SOURCES = [
     (LIBS + "libnspsl-0.1.7-src.tar.gz", "libnspsl"),
     (LIBS + "libnsbmp-0.1.7-src.tar.gz", "libnsbmp"),
     (LIBS + "libnsgif-1.0.0-src.tar.gz", "libnsgif"),
+    (LIBS + "libsvgtiny-0.1.8-src.tar.gz", "libsvgtiny"),
     ("https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-2.6.4.tar.gz", "expat"),
     ("https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz", "zlib"),
 ]

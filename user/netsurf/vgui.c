@@ -258,6 +258,66 @@ void vgui_polygon(const int *xy, unsigned n, unsigned rgb)
     }
 }
 
+/* Anti-aliased even-odd fill of several closed contours (page coordinates, floats): 4 sub-scanlines per pixel row,
+ * exact horizontal coverage of the span ends. */
+void vgui_path_fill(const float *xy, const unsigned *counts, unsigned ncont, unsigned rgb)
+{
+    if (!Win || !ncont) return;
+    float ymin = 1e30f, ymax = -1e30f;
+    unsigned total = 0;
+    for (unsigned c = 0; c < ncont; c++) total += counts[c];
+    for (unsigned i = 0; i < total; i++) { if (xy[2 * i + 1] < ymin) ymin = xy[2 * i + 1]; if (xy[2 * i + 1] > ymax) ymax = xy[2 * i + 1]; }
+    int y0 = (int)ymin, y1 = (int)ymax + 1;
+    if (y0 < ClipY0) y0 = ClipY0;
+    if (y1 > ClipY1) y1 = ClipY1;
+    int w = ClipX1 - ClipX0;
+    if (w <= 0 || y0 >= y1) return;
+    float *cov = malloc(sizeof(float) * (size_t)w);
+    float *xs = malloc(sizeof(float) * (total + 2));
+    if (!cov || !xs) { free(cov); free(xs); return; }
+    for (int y = y0; y < y1; y++) {
+        memset(cov, 0, sizeof(float) * (size_t)w);
+        bool any = false;
+        for (int sub = 0; sub < 4; sub++) {
+            float sy = (float)y + (sub + 0.5f) / 4.0f;
+            unsigned nx = 0, base = 0;
+            for (unsigned c = 0; c < ncont; c++) {
+                unsigned n = counts[c];
+                for (unsigned i = 0, j = n - 1; i < n; j = i++) {
+                    float yi = xy[2 * (base + i) + 1], yj = xy[2 * (base + j) + 1];
+                    if ((yi <= sy && yj > sy) || (yj <= sy && yi > sy)) {
+                        float xi = xy[2 * (base + i)], xj = xy[2 * (base + j)];
+                        xs[nx++] = xi + (sy - yi) * (xj - xi) / (yj - yi);
+                    }
+                }
+                base += n;
+            }
+            for (unsigned a = 1; a < nx; a++) { float v = xs[a]; unsigned b = a; while (b > 0 && xs[b - 1] > v) { xs[b] = xs[b - 1]; b--; } xs[b] = v; }
+            for (unsigned a = 0; a + 1 < nx; a += 2) {
+                float l = xs[a] - ClipX0, r = xs[a + 1] - ClipX0;
+                if (r <= 0 || l >= w) continue;
+                if (l < 0) l = 0;
+                if (r > w) r = (float)w;
+                int li = (int)l, ri = (int)r;
+                any = true;
+                if (li == ri) { cov[li] += (r - l) * 0.25f; continue; }
+                cov[li] += ((float)(li + 1) - l) * 0.25f;
+                for (int x = li + 1; x < ri; x++) cov[x] += 0.25f;
+                if (ri < w) cov[ri] += (r - (float)ri) * 0.25f;
+            }
+        }
+        if (!any) continue;
+        uint32_t *drow = Win->cv.px + (size_t)(TOP_H + y) * (size_t)Win->cv.stride + ClipX0;
+        for (int x = 0; x < w; x++) {
+            int a = (int)(cov[x] * 255.0f + 0.5f);
+            if (a <= 0) continue;
+            drow[x] = a >= 255 ? rgb : gfx_blend(drow[x], rgb, a);
+        }
+    }
+    free(cov);
+    free(xs);
+}
+
 void vgui_blit_rgba(const uint32_t *src, int sw, int sh, int dx, int dy, int dw, int dh, unsigned bg_rgb, int repeat_x, int repeat_y)
 {
     (void)bg_rgb;
