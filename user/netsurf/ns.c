@@ -385,7 +385,9 @@ static void RefreshTabs(void)
     const char *titles[MAX_TABS];
     int active = 0;
     for (int i = 0; i < NTabs; i++) { titles[i] = Tabs[i]->title; if (Tabs[i] == Gw) active = i; }
-    vgui_set_tabs(NTabs, titles, active);
+    if (vgui_set_tabs(NTabs, titles, active)) {                   /* the tab bar appeared or went away: the pages get a new height */
+        for (int i = 0; i < NTabs; i++) { browser_window_set_dimensions(Tabs[i]->bw, vgui_page_w() - 10, vgui_page_h()); UpdateExtent(Tabs[i]); Tabs[i]->dirty = true; }
+    }
 }
 
 /* Shows a tab: its address, title, status and scroll position in the chrome. */

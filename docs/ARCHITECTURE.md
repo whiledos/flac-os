@@ -129,8 +129,8 @@ Rust-crate `static_fat32` собирается как `staticlib` для `x86_64
   (fetcher http/https: сокеты ядра, TLS с проверкой сертификатов, chunked, gzip через zlib, редиректы, cookie; по завершении fetch
   надо вызвать `fetch_remove_from_queues`, иначе очередь ядра NetSurf встаёт), `vimg.c` (обработчики PNG и JPEG на
   `user/lib/img.c` вместо libpng/libjpeg; GIF и BMP — libnsgif/libnsbmp; SVG — libsvgtiny, а пути рисует `pl_path` в `ns.c` через сглаженную
-  заливку `vgui_path_fill`; CSS `mask-image` не поддерживается). Одно окно с вкладками (до 8; полоса вкладок рисуется в gui.c, состояние вкладки - в struct gui_window в 
-s.c; Ctrl+T, Ctrl+W, ссылки с новой вкладкой открываются в ней), без JavaScript;
+  заливку `vgui_path_fill`; CSS `mask-image` не поддерживается). Окно в стиле Safari: панель с кнопками и адресной «таблеткой» (имя сайта по центру, замок для https, загрузка бежит по её нижнему краю) и полоса вкладок под ней, видимая от двух вкладок (до 8; рисуется в `vgui.c`, состояние вкладки - в `struct gui_window` в
+  `ns.c`; Ctrl+T, Ctrl+W, ссылки с новой вкладкой открываются в ней), без JavaScript;
   запуск: Applications → NetSurf или `netsurf <адрес>`.
 * **IPC** (`ke/proc.c`): у процесса почтовый ящик из 64-байтовых сообщений; shared memory — сегменты
   физических страниц, отображаемые в несколько процессов.
@@ -217,4 +217,5 @@ SHA-256 PRF, extended master secret); сертификаты не проверя
 
 ## Диск установки (Setup)
 
-python build.py setup собирает uild/setup.img - тот же образ, но с session=setup в /etc/flac/system.ini. Ядро для setup запускает рабочий стол (ke/main.c), а он (pps/desktop.c, SetupMode) не рисует верхнюю панель, док и значки, не позволяет сворачивать окно и сам запускает installer setup по центру экрана. Установщик (pps/installer.c, SetupMode) копирует систему на выбранный диск, создаёт учётную запись и записывает в новый system.ini session=desktop; кнопка «Restart now» вызывает u_power(1). un.bat setup запускает QEMU с setup.img и пустым 	arget.img и с -no-reboot; когда QEMU завершается, python build.py isinstalled проверяет /etc/flac/installed на новом диске, и система стартует уже с него.
+python build.py setup собирает uild/setup.img - тот же образ, но с session=setup в /etc/flac/system.ini. Ядро для setup запускает рабочий стол (ke/main.c), а он (pps/desktop.c, SetupMode) не рисует верхнюю панель, док и значки, не позволяет сворачивать окно и сам запускает installer setup по центру экрана. Установщик (pps/installer.c, SetupMode) копирует систему на выбранный диск, создаёт учётную запись и записывает в новый system.ini session=desktop; кнопка «Restart now» вызывает u_power(1). 
+un.bat setup запускает QEMU с setup.img и пустым 	arget.img и с -no-reboot; когда QEMU завершается, python build.py isinstalled проверяет /etc/flac/installed на новом диске, и система стартует уже с него.

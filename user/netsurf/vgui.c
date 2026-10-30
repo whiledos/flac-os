@@ -3,9 +3,8 @@
 #include "gui.h"
 #include "tls.h"
 
-#define TAB_H     32                                                  /* the tab strip above the toolbar */
-#define TB_H      48
-#define TOP_H     (TAB_H + TB_H)
+#define TB_H      48                                                  /* the toolbar (Safari style: arrows, address pill, home, new tab) */
+#define TAB_H     34                                                  /* the tab bar below it; shown only with two or more tabs */
 #define MAX_TABS  8
 #define STATUS_H  24
 
@@ -16,9 +15,26 @@ static bool UrlFocus, UrlSel, CanBack, CanForward, Loading;
 static int ScrollY, ContentH, HoverX = -1, HoverY = -1, HoverBtn = -1;
 static unsigned PrevButtons;
 static char TabTitle[MAX_TABS][64];
-static int NTabs, ActiveTab, HoverTab = -2;                     /* HoverTab: -1 the + button, -2 none */
+static int NTabs, ActiveTab, HoverTab = -1;                     /* HoverTab: -1 none */
 
-static const int BtnX[4] = { 8, 46, 84, 122 };
+static int TopH(void) { return TB_H + (NTabs > 1 ? TAB_H : 0); }
+#define TOP_H TopH()
+
+/* toolbar buttons: 0 back, 1 forward, 2 reload (inside the address pill), 3 home, 4 new tab */
+#define NBTN 5
+static int BtnX(int i)
+{
+    int pill_end = Win->w - 100;
+    switch (i) {
+    case 0: return 12;
+    case 1: return 50;
+    case 2: return pill_end - 38;
+    case 3: return Win->w - 92;
+    default: return Win->w - 52;
+    }
+}
+static int PillX(void) { return 96; }
+static int PillW(void) { int w = Win->w - 96 - 100; return w < 120 ? 120 : w; }
 
 /* ---- window ---------------------------------------------------------------------------------------------------- */
 
@@ -43,86 +59,115 @@ int vgui_page_h(void) { return Win ? Win->h - TOP_H - STATUS_H : 0; }
 void vgui_set_url(const char *url) { if (!UrlFocus) { strlcpy(UrlText, url, sizeof(UrlText)); UrlSel = false; } }
 void vgui_set_status(const char *t) { strlcpy(Status, t ? t : "", sizeof(Status)); }
 void vgui_set_buttons(int b, int f, int l) { CanBack = b; CanForward = f; Loading = l; }
-void vgui_set_tabs(int n, const char *const *titles, int active)
+int vgui_set_tabs(int n, const char *const *titles, int active)
 {
+    int old = NTabs > 1;
     NTabs = n > MAX_TABS ? MAX_TABS : n;
     ActiveTab = active;
     for (int i = 0; i < NTabs; i++) strlcpy(TabTitle[i], titles[i] && titles[i][0] ? titles[i] : "New tab", sizeof(TabTitle[i]));
+    return old != (NTabs > 1);                                   /* the page area moved: the caller must lay the pages out again */
 }
 
 static int TabW(void)
 {
-    int w = (Win->w - 52) / (NTabs ? NTabs : 1);
-    return w > 220 ? 220 : (w < 70 ? 70 : w);
+    int w = (Win->w - 24) / (NTabs ? NTabs : 1);
+    return w > 240 ? 240 : w;
 }
+static int TabX0(void) { return (Win->w - TabW() * NTabs) / 2; }
 
 void vgui_set_scroll(int y, int h) { ScrollY = y; ContentH = h; }
 void vgui_set_hover(int x, int y) { HoverX = x; HoverY = y; }
 
-/* ---- toolbar, status line, scroll bar --------------------------------------------------------------------------- */
+/* ---- toolbar, tab bar, status line, scroll bar ------------------------------------------------------------------ */
+
+/* the host name of an address: what Safari shows in the address pill while it is not being edited */
+static void HostOf(const char *url, char *out, size_t cap)
+{
+    const char *s = strstr(url, "://");
+    s = s ? s + 3 : url;
+    size_t n = 0;
+    while (s[n] && s[n] != '/' && s[n] != '?' && n < cap - 1) n++;
+    memcpy(out, s, n);
+    out[n] = 0;
+    if (!strncmp(out, "www.", 4)) memmove(out, out + 4, strlen(out + 4) + 1);
+}
 
 void vgui_draw_chrome(void)
 {
     if (!Win) return;
-    CANVAS *wc = &Win->cv;
+    CANVAS *c = &Win->cv;
     FONT *f = gfx_font(FONT_UI), *fs = gfx_font(FONT_UI_S);
-    gfx_fill(wc, 0, 0, Win->w, TAB_H, Th.layer);
-    int tabw = TabW();
-    for (int i = 0; i < NTabs; i++) {
-        int x = 8 + i * tabw;
-        if (i == ActiveTab) gfx_round_fill(wc, x, 4, tabw - 4, TAB_H - 4, 8, Th.bg, 255);
-        else if (HoverTab == i) gfx_round_fill(wc, x, 4, tabw - 4, TAB_H - 4, 8, Th.hover, 255);
-        char fit[80];
-        gfx_text_fit(fs, TabTitle[i], tabw - 44, fit, sizeof(fit));
-        gfx_text_f(wc, fs, x + 12, 4 + (TAB_H - 4 - font_height(fs)) / 2, fit, i == ActiveTab ? Th.text : Th.text2, 255);
-        ui_icon(wc, ICON_CLOSE, x + tabw - 18, TAB_H / 2 + 2, 12, Th.text3);
-    }
-    if (NTabs < MAX_TABS) {
-        int x = 8 + NTabs * tabw;
-        if (HoverTab == -1) gfx_round_fill(wc, x, 4, 28, TAB_H - 4, 8, Th.hover, 255);
-        ui_icon(wc, ICON_PLUS, x + 14, TAB_H / 2 + 2, 14, Th.text2);
-    }
-    CANVAS tbc = *wc;                                                 /* the toolbar: a canvas over the rows below the tab strip */
-    tbc.px = wc->px + (size_t)TAB_H * (size_t)wc->stride;
-    tbc.h = TB_H;
-    CANVAS *c = &tbc;
+
+    /* toolbar */
     gfx_fill(c, 0, 0, Win->w, TB_H, Th.bg);
     gfx_hline(c, 0, TB_H - 1, Win->w, Th.border);
-    int icons[4] = { ICON_ARROW_L, ICON_ARROW_R, Loading ? ICON_CLOSE : ICON_RELOAD, ICON_HOME };
-    bool enabled[4] = { CanBack, CanForward, true, true };
-    for (int i = 0; i < 4; i++) {
-        if (HoverBtn == i && enabled[i]) gfx_round_fill(c, BtnX[i], 8, 34, 32, 4, Th.hover, 255);
-        ui_icon(c, icons[i], BtnX[i] + 17, 24, 18, enabled[i] ? Th.text : Th.text3);
+    bool enabled[NBTN] = { CanBack, CanForward, true, true, true };
+    int icons[NBTN] = { ICON_ARROW_L, ICON_ARROW_R, Loading ? ICON_CLOSE : ICON_RELOAD, ICON_HOME, ICON_PLUS };
+    for (int i = 0; i < NBTN; i++) {
+        int bx = BtnX(i);
+        if (HoverBtn == i && enabled[i] && i != 2) gfx_round_fill(c, bx, 8, 34, 32, 8, Th.hover, 255);
+        if (i != 2) ui_icon(c, icons[i], bx + 17, 24, 17, enabled[i] ? Th.text : Th.text3);
     }
-    int fx = 164, fw = Win->w - fx - 12;
-    gfx_round_fill(c, fx, 7, fw, 34, 17, Th.surface, 255);
-    gfx_round_outline(c, fx, 7, fw, 34, 17, UrlFocus ? Th.accent : Th.border, 255);
-    ui_icon(c, ICON_G_GLOBE, fx + 20, 24, 16, Th.text2);
-    int tx = fx + 38, tw = fw - 54;
-    if (UrlSel && UrlFocus) {
-        int w = gfx_text_wf(f, UrlText);
-        if (w > tw) w = tw;
-        gfx_round_fill(c, tx - 2, 13, w + 4, 22, 3, Th.accent, 90);
+    int px = PillX(), pw = PillW();
+    gfx_round_fill(c, px, 8, pw, 32, 10, UrlFocus ? Th.surface : Th.layer, 255);
+    gfx_round_outline(c, px, 8, pw, 32, 10, UrlFocus ? Th.accent : Th.border, 255);
+    if (Loading) {                                                    /* the page loads: a bar runs along the bottom of the pill */
+        int span = pw / 3;
+        int pos = (int)((u_ticks() / 2) % (uint64_t)(pw + span)) - span;
+        int x0 = pos < 0 ? 0 : pos, x1 = pos + span > pw ? pw : pos + span;
+        if (x1 - x0 > 20) gfx_round_fill(c, px + x0, 36, x1 - x0, 3, 1, Th.accent, 255);
     }
-    const char *show = UrlText;
-    char fit[512];
-    if (gfx_text_wf(f, show) > tw) {
-        if (UrlFocus) {
+    int rx = BtnX(2);
+    if (HoverBtn == 2) gfx_circle(c, rx + 17, 24, 13, Th.hover, 255);
+    ui_icon(c, icons[2], rx + 17, 24, 15, Th.text2);
+    int tx = px + 16, tw = pw - 16 - 44;
+    if (UrlFocus) {
+        if (UrlSel) {
+            int w = gfx_text_wf(f, UrlText);
+            if (w > tw) w = tw;
+            gfx_round_fill(c, tx - 2, 13, w + 4, 22, 3, Th.accent, 90);
+        }
+        const char *show = UrlText;
+        char fit[512];
+        if (gfx_text_wf(f, show) > tw) {
             size_t l = strlen(UrlText), s = 0;
             while (s < l && gfx_text_wf(f, UrlText + s) > tw) s++;
             show = UrlText + s;
-        } else { gfx_text_fit(f, UrlText, tw, fit, sizeof(fit)); show = fit; }
+        }
+        (void)fit;
+        int adv = gfx_text_f(c, f, tx, 24 - font_height(f) / 2, show, Th.text, 255);
+        if (!UrlSel) gfx_fill(c, tx + (adv > 0 && adv < tw ? adv : gfx_text_wf(f, show)) + 1, 14, 2, 20, Th.accent);
+    } else {
+        char host[160];
+        HostOf(UrlText, host, sizeof(host));
+        const char *label = host[0] ? host : "Search or enter website name";
+        char fit[200];
+        gfx_text_fit(f, label, tw - 24, fit, sizeof(fit));
+        int w = gfx_text_wf(f, fit), lock = host[0] && !strncmp(UrlText, "https:", 6);
+        int total = w + (lock ? 20 : 0), x = px + 22 + (tw - total) / 2;
+        if (lock) ui_icon(c, ICON_LOCK, x + 7, 24, 13, Th.text3);
+        gfx_text_f(c, f, x + (lock ? 20 : 0), 24 - font_height(f) / 2, fit, host[0] ? Th.text : Th.text3, 255);
     }
-    int adv = gfx_text_f(c, f, tx, 24 - font_height(f) / 2, show, Th.text, 255);
-    if (UrlFocus && !UrlSel) gfx_fill(c, tx + (adv > 0 && adv < tw ? adv : gfx_text_wf(f, show)) + 1, 14, 2, 20, Th.accent);
-    if (Loading) {
-        int span = Win->w / 3;
-        int pos = (int)((u_ticks() * 2) % (uint64_t)(Win->w + span)) - span;
-        gfx_fill(c, 0, TB_H - 3, Win->w, 2, Th.layer);
-        int x0 = pos < 0 ? 0 : pos, x1 = pos + span > Win->w ? Win->w : pos + span;
-        if (x1 > x0) gfx_fill(c, x0, TB_H - 3, x1 - x0, 2, Th.accent);
+
+    /* tab bar (two or more tabs) */
+    if (NTabs > 1) {
+        gfx_fill(c, 0, TB_H, Win->w, TAB_H, Th.layer);
+        gfx_hline(c, 0, TB_H + TAB_H - 1, Win->w, Th.border);
+        int tabw = TabW(), x0 = TabX0();
+        for (int i = 0; i < NTabs; i++) {
+            int x = x0 + i * tabw;
+            if (i == ActiveTab) gfx_round_fill(c, x + 2, TB_H + 4, tabw - 4, TAB_H - 8, 7, Th.surface, 255);
+            else if (HoverTab == i) gfx_round_fill(c, x + 2, TB_H + 4, tabw - 4, TAB_H - 8, 7, Th.hover, 255);
+            else if (i > 0 && i - 1 != ActiveTab) gfx_fill(c, x, TB_H + 9, 1, TAB_H - 18, Th.border);
+            char fit[80];
+            gfx_text_fit(fs, TabTitle[i], tabw - 56, fit, sizeof(fit));
+            int w = gfx_text_wf(fs, fit);
+            gfx_text_f(c, fs, x + (tabw - w) / 2, TB_H + (TAB_H - font_height(fs)) / 2, fit, i == ActiveTab ? Th.text : Th.text2, 255);
+            if (i == ActiveTab || HoverTab == i) ui_icon(c, ICON_CLOSE, x + 16, TB_H + TAB_H / 2, 11, Th.text3);
+        }
     }
-    c = wc;
+
+    /* status line and scroll bar */
     gfx_fill(c, 0, Win->h - STATUS_H, Win->w, STATUS_H, Th.bg);
     gfx_hline(c, 0, Win->h - STATUS_H, Win->w, Th.border);
     char sfit[240];
@@ -196,33 +241,30 @@ int vgui_next(VEV *ev, unsigned timeout_ms)
         return 1;
     case EV_MOUSE: {
         HoverBtn = -1;
-        HoverTab = -2;
-        int ty = g.y - TAB_H;                                             /* y inside the toolbar */
+        HoverTab = -1;
         bool down = (g.buttons & 1) && !(PrevButtons & 1);
         PrevButtons = g.buttons;
-        if (g.y < TAB_H) {
-            int tw = TabW();
-            if (g.x >= 8 && g.x < 8 + NTabs * tw) HoverTab = (g.x - 8) / tw;
-            else if (NTabs < MAX_TABS && g.x >= 8 + NTabs * tw && g.x < 8 + NTabs * tw + 28) HoverTab = -1;
-            if (down && HoverTab != -2) {
-                ev->type = V_TOOLBAR;
-                if (HoverTab == -1) ev->code = VT_TAB_NEW;
-                else if (g.x >= 8 + HoverTab * tw + tw - 28 || (g.buttons & 4)) { ev->code = VT_TAB_CLOSE; ev->x = HoverTab; }
-                else { ev->code = VT_TAB_SELECT; ev->x = HoverTab; UrlFocus = false; }
-                return 1;
-            }
-            return 0;
-        }
-        if (g.y < TOP_H) for (int i = 0; i < 4; i++) if (g.x >= BtnX[i] && g.x < BtnX[i] + 34 && ty >= 8 && ty < 40) HoverBtn = i;
-        if (g.y < TOP_H) {
+        if (g.y < TB_H) {
+            for (int i = 0; i < NBTN; i++) if (g.x >= BtnX(i) && g.x < BtnX(i) + 34 && g.y >= 8 && g.y < 40) HoverBtn = i;
             if (down) {
                 if (HoverBtn >= 0) {
-                    static const int codes[4] = { VT_BACK, VT_FORWARD, VT_RELOAD, VT_HOME };
+                    static const int codes[NBTN] = { VT_BACK, VT_FORWARD, VT_RELOAD, VT_HOME, VT_TAB_NEW };
                     ev->type = V_TOOLBAR; ev->code = codes[HoverBtn];
                     return 1;
                 }
-                UrlFocus = g.x >= 164 && ty >= 7 && ty < 41;
+                UrlFocus = g.x >= PillX() && g.x < PillX() + PillW() && g.y >= 8 && g.y < 40;
                 UrlSel = UrlFocus;
+            }
+            return 0;
+        }
+        if (NTabs > 1 && g.y < TB_H + TAB_H) {
+            int tw = TabW(), x0 = TabX0();
+            if (g.x >= x0 && g.x < x0 + NTabs * tw) HoverTab = (g.x - x0) / tw;
+            if (down && HoverTab >= 0) {
+                ev->type = V_TOOLBAR;
+                if ((g.x - x0) % tw < 30 || (g.buttons & 4)) { ev->code = VT_TAB_CLOSE; ev->x = HoverTab; }
+                else { ev->code = VT_TAB_SELECT; ev->x = HoverTab; UrlFocus = false; }
+                return 1;
             }
             return 0;
         }

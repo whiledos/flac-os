@@ -42,7 +42,7 @@ int      vgui_page_h(void);
 void     vgui_set_url(const char *url);
 void     vgui_set_status(const char *text);
 void     vgui_set_buttons(int can_back, int can_forward, int loading);
-void     vgui_set_tabs(int n, const char *const *titles, int active);   /* the tab strip (at most 8 tabs) */
+int      vgui_set_tabs(int n, const char *const *titles, int active);   /* the tab bar (at most 8 tabs, shown from two); returns 1 when the page area moved */
 void     vgui_set_scroll(int y, int content_h);                   /* the scroll bar */
 void     vgui_set_hover(int x, int y);
 void     vgui_draw_chrome(void);                                  /* toolbar, status line, scroll bar */
