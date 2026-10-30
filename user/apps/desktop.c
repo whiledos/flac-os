@@ -1929,14 +1929,8 @@ static bool OpenContext(void)
     CtxAdd("New folder", CX_NEWDIR, true, false, false);
     CtxAdd("New text document", CX_NEWTXT, false, false, false);
     CtxAdd("Paste", CX_PASTE, true, false, !has_clip);
-    CtxAdd("Desktop icons", CX_ICONS, true, Th.desktop_icons, false);
-    CtxAdd("Next wallpaper", CX_WALLPAPER, false, false, false);
-    CtxAdd("Dark appearance", CX_DARK, false, Th.dark, false);
     CtxAdd("Open in Terminal", CX_TERMINAL, true, false, false);
-    CtxAdd("Open Desktop folder", CX_DESKFILES, false, false, false);
-    CtxAdd("Display settings", CX_DISPLAY, true, false, false);
     CtxAdd("Personalize", CX_PERSONALIZE, false, false, false);
-    CtxAdd("Lock Screen", CX_LOCK, true, false, !CanLock());
     CtxShow(Mx, My);
     return true;
 }
