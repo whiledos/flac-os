@@ -41,6 +41,7 @@ typedef struct THEME {
     int      anim_speed;      /* 0 fast, 1 normal, 2 slow */
     int      font_family;     /* 0 Inter, 1 Segoe UI, 2 Arial, 3 Calibri, 4 Tahoma (the Windows ones are baked from the fonts of a Windows PC) */
     int      res_w, res_h;
+    int      hz;              /* refresh rate of the compositor, 30..240 (60 by default) */
 } THEME;
 
 extern THEME Th;

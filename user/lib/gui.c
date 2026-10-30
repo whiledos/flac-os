@@ -107,6 +107,16 @@ void gui_notify_reload(void)
     u_msg_send(WM_PID, &m);
 }
 
+void gui_set_mode(int w, int h)
+{
+    ABI_MSG m;
+    memset(&m, 0, sizeof(m));
+    m.type = M_SETMODE;
+    ((int32_t *)m.data)[0] = w;
+    ((int32_t *)m.data)[1] = h;
+    u_msg_send(WM_PID, &m);
+}
+
 void gui_destroy(GUI_WINDOW *win)
 {
     ABI_MSG m;

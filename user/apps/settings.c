@@ -250,14 +250,50 @@ static void PageDesktop(void)
     }
 }
 
+static char SizeBuf[2][8];                           /* the custom width and height being typed */
+static int SizeFocus;                                /* 0 none, 1 width, 2 height */
+
+static int ParseNum(const char *s) { int v = 0; while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0'); return v; }
+
+static bool SizeValid(int *w, int *h)
+{
+    *w = ParseNum(SizeBuf[0]); *h = ParseNum(SizeBuf[1]);
+    return Info.bga && *w >= 640 && *h >= 480 && *w <= (int)Info.max_w && *h <= (int)Info.max_h;
+}
+
+static void RowField(const char *label, int k, int id)
+{
+    int y = RowTop();
+    RowText(y, label, Th.text);
+    int fw = 120, fx = GX() + GW() - 16 - fw, fy = y + 7;
+    gfx_round_fill(&Win->cv, fx, fy, fw, ROW_H - 14, 8, Th.bg, 255);
+    gfx_round_outline(&Win->cv, fx, fy, fw, ROW_H - 14, 8, SizeFocus == k + 1 ? Th.accent : Th.border, 255);
+    FONT *f = gfx_font(FONT_UI);
+    char t[12];
+    RtlFormat(t, sizeof(t), "%s%s", SizeBuf[k], SizeFocus == k + 1 ? "|" : "");
+    gfx_text_f(&Win->cv, f, fx + 12, fy + (ROW_H - 14 - font_height(f)) / 2, t, Th.text, 255);
+    Reg(id, GX(), y, GW(), ROW_H);
+}
+
+static void ApplySize(void)
+{
+    int w, h;
+    if (SizeValid(&w, &h)) gui_set_mode(w, h);
+}
+
+static const int Rates[] = { 30, 60, 75, 120, 144 };
+#define NRATES ((int)(sizeof(Rates) / sizeof(Rates[0])))
+
 static void PageDisplays(void)
 {
     Heading("Displays");
     char t[64];
-    RtlFormat(t, sizeof(t), "%u x %u", Info.fb_w, Info.fb_h);
+    static bool SizeInit;
+    if (!SizeInit) { SizeInit = true; RtlFormat(SizeBuf[0], sizeof(SizeBuf[0]), "%u", Info.fb_w); RtlFormat(SizeBuf[1], sizeof(SizeBuf[1]), "%u", Info.fb_h); }
+    RtlFormat(t, sizeof(t), "%u x %u @ %d Hz", Info.fb_w, Info.fb_h, Th.hz);
     Caption("Built-in display");
     GroupBegin(1);
-    RowValue("Current resolution", t);
+    RowValue("Current mode", t);
     GroupEnd();
     Caption(Info.bga ? "Resolution" : "Resolution (this display adapter cannot change it)");
     GroupBegin(NMODES);
@@ -269,6 +305,30 @@ static void PageDisplays(void)
         else { int y = RowTop(); RowText(y, t, Th.text3); }
     }
     GroupEnd();
+
+    RtlFormat(t, sizeof(t), "Custom resolution (%d x %d to %u x %u)", 640, 480, Info.max_w, Info.max_h);
+    Caption(Info.bga ? t : "Custom resolution (this display adapter cannot change it)");
+    GroupBegin(3);
+    RowField("Width", 0, 290);
+    RowField("Height", 1, 291);
+    {
+        int y = RowTop(), w, h;
+        bool ok = SizeValid(&w, &h);
+        if (ok && HoverId == 292) gfx_round_fill(&Win->cv, GX() + 4, y + 3, GW() - 8, ROW_H - 6, 7, Th.hover, 255);
+        RowText(y, "Apply (asks to keep the new size for 15 seconds)", ok ? Th.accent : Th.text3);
+        if (ok) Reg(292, GX(), y, GW(), ROW_H);
+    }
+    GroupEnd();
+
+    Caption("Refresh rate");
+    GroupBegin(NRATES);
+    for (int i = 0; i < NRATES; i++) {
+        RtlFormat(t, sizeof(t), "%d Hz", Rates[i]);
+        RowChoice(t, Th.hz == Rates[i], 280 + i);
+    }
+    GroupEnd();
+    gfx_text_f(&Win->cv, gfx_font(FONT_UI_S), GX() + 6, Y - 12, "How often the desktop redraws animations and the pointer.", Th.text3, 255);
+    Y += 8;
 }
 
 static void PageKeyboard(void)
@@ -399,16 +459,14 @@ static void Act(int id)
     else if (id == 232) { Th.animations = !Th.animations; Changed(); }
     else if (id >= 233 && id <= 235) { Th.anim_speed = id - 233; Changed(); }
     else if (id >= 270 && id < 270 + FONT_FAMILIES) { Th.font_family = id - 270; gfx_set_font_family(Th.font_family); Changed(); }
-    else if (id >= 240 && id < 240 + NMODES) {
-        if (u_set_mode(Modes[id - 240].w, Modes[id - 240].h) == 0) {
-            Th.res_w = Modes[id - 240].w; Th.res_h = Modes[id - 240].h;
-            Changed();
-            u_sleep(300);
-            ABI_FB fb;
-            u_fb_info(&fb);
-            Info.fb_w = fb.width; Info.fb_h = fb.height;
-        }
+    else if (id >= 240 && id < 240 + NMODES) {                                  /* the desktop switches and asks to keep it */
+        gui_set_mode(Modes[id - 240].w, Modes[id - 240].h);
+        RtlFormat(SizeBuf[0], sizeof(SizeBuf[0]), "%d", Modes[id - 240].w);
+        RtlFormat(SizeBuf[1], sizeof(SizeBuf[1]), "%d", Modes[id - 240].h);
     }
+    else if (id == 290 || id == 291) SizeFocus = id - 289;
+    else if (id == 292) ApplySize();
+    else if (id >= 280 && id < 280 + NRATES) { Th.hz = Rates[id - 280]; Changed(); }
     else if (id == 250 || id == 251) { Th.layout_ru = id == 251; Changed(); }
     else if (id == 260) { Th.clock24 = !Th.clock24; Changed(); }
     else if (id == 261) { Th.show_seconds = !Th.show_seconds; Changed(); }
@@ -435,7 +493,23 @@ int main(const char *args)
             if (ev.wheel) { Scroll -= ev.wheel * 40; if (Scroll < 0) Scroll = 0; if (Scroll > MaxScroll) Scroll = MaxScroll; }
             if ((ev.buttons & 1) && !(PrevButtons & 1) && HoverId >= 0) Act(HoverId);
             PrevButtons = ev.buttons;
+        } else if (ev.type == EV_THEME) {                                       /* also sent after the desktop changed the video mode */
+            ABI_FB fb;
+            if (u_fb_info(&fb) == 0) {
+                Info.fb_w = fb.width; Info.fb_h = fb.height;
+                RtlFormat(SizeBuf[0], sizeof(SizeBuf[0]), "%u", Info.fb_w);
+                RtlFormat(SizeBuf[1], sizeof(SizeBuf[1]), "%u", Info.fb_h);
+            }
         } else if (ev.type == EV_KEY) {
+            if (Page == P_DISPLAYS && SizeFocus) {
+                char *b = SizeBuf[SizeFocus - 1];
+                size_t l = strlen(b);
+                if (ev.code >= '0' && ev.code <= '9' && l < 4) { b[l] = (char)ev.code; b[l + 1] = 0; Draw(); continue; }
+                if (ev.code == '\b') { if (l) b[l - 1] = 0; Draw(); continue; }
+                if (ev.code == '\t') { SizeFocus = SizeFocus == 1 ? 2 : 1; Draw(); continue; }
+                if (ev.code == '\n') { if (SizeFocus == 1) SizeFocus = 2; else ApplySize(); Draw(); continue; }
+                if (ev.code == 27) { SizeFocus = 0; Draw(); continue; }
+            }
             if (ev.code == ABI_KEY_DOWN) Scroll += 40;
             else if (ev.code == ABI_KEY_UP) Scroll -= 40;
             else if (ev.code == ABI_KEY_PGDN) Scroll += 300;

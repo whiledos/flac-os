@@ -28,6 +28,7 @@ enum {
     M_MINSIZE,         /* app -> WM  MSize: minimum client size */
     M_ICON,            /* app -> WM  int32 win, int32 icon id (taskbar / title bar) */
     M_GLASS,           /* app -> WM  int32 win: the client uses translucent pixels (top byte = transparency) */
+    M_SETMODE,         /* app -> WM  int32 w, h: switch the video mode and ask the user to keep it (reverts after 15 s) */
 };
 
 typedef struct { int32_t w, h, shm; char title[40]; } MCreate;
@@ -71,6 +72,7 @@ void gui_set_icon(GUI_WINDOW *win, int icon);
 void gui_set_translucent(GUI_WINDOW *win);          /* pixels written with gfx_fill_t show the blurred wallpaper through the window */
 void gui_set_min_size(GUI_WINDOW *win, int w, int h);
 void gui_notify_reload(void);                       /* tells the WM that desktop.ini changed */
+void gui_set_mode(int w, int h);                    /* asks the WM to change the resolution; the user confirms or it reverts */
 void gui_destroy(GUI_WINDOW *win);
 /* Returns 1 with an event, 0 on timeout (0 = poll, 0xFFFFFFFF = forever). */
 int  gui_next(GUI_WINDOW *win, GUI_EVENT *ev, uint32_t timeout_ms);

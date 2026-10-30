@@ -154,6 +154,8 @@ void theme_load(void)
     Th.big_cursor = cfg_geti(&c, "big_cursor", 0) != 0;
     Th.res_w = cfg_geti(&c, "res_w", 0);
     Th.res_h = cfg_geti(&c, "res_h", 0);
+    Th.hz = cfg_geti(&c, "hz", 60);
+    if (Th.hz < 30 || Th.hz > 240) Th.hz = 60;
     theme_apply();
 }
 
@@ -175,5 +177,6 @@ bool theme_save(void)
     cfg_seti(&c, "big_cursor", Th.big_cursor);
     cfg_seti(&c, "res_w", Th.res_w);
     cfg_seti(&c, "res_h", Th.res_h);
+    cfg_seti(&c, "hz", Th.hz);
     return cfg_save(&c, DESKTOP_INI);
 }

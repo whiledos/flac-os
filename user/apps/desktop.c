@@ -1337,6 +1337,55 @@ static void DrawLock(CANVAS *v, int ox, int oy)
         }
     }
 }
+/* ---- "Keep these display settings?" -------------------------------------------------------------------------------------------- */
+
+#define MODE_ASK_MS 15000
+#define MODE_W 440
+#define MODE_H 190
+static bool ModeAsk;                                   /* the new video mode waits for a confirmation; the old one comes back by itself */
+static uint64_t ModeT0;
+static int ModePrevW, ModePrevH, ModeSec = -1;
+
+static int ModeBtnX(int k) { return (SW - MODE_W) / 2 + MODE_W - 24 - 120 - k * 132; }     /* k = 0 Keep, 1 Revert */
+static int ModeBtnY(void) { return (SH - MODE_H) / 2 + MODE_H - 20 - 36; }
+static int ModeBtnAt(int px, int py)
+{
+    for (int k = 0; k < 2; k++)
+        if (Inside(px, py, ModeBtnX(k), ModeBtnY(), 120, 36)) return k;
+    return -1;
+}
+static int ModeSecondsLeft(void)
+{
+    int64_t left = MODE_ASK_MS - (int64_t)(Now - ModeT0);
+    return left <= 0 ? 0 : (int)((left + 999) / 1000);
+}
+static void DamageModeAsk(void) { Damage((SW - MODE_W) / 2 - 8, (SH - MODE_H) / 2 - 8, MODE_W + 16, MODE_H + 16); }
+
+static void DrawModeAsk(CANVAS *v, int ox, int oy)
+{
+    FONT *f = gfx_font(FONT_UI), *fh = gfx_font(FONT_UI_B);
+    int x = (SW - MODE_W) / 2 - ox, y = (SH - MODE_H) / 2 - oy;
+    gfx_fill_a(v, 0, 0, v->w, v->h, 0x000000, 90);
+    gfx_glass(v, x, y, MODE_W, MODE_H, 16, Th.surface, 240);
+    gfx_round_outline(v, x, y, MODE_W, MODE_H, 16, Th.border, 255);
+    gfx_text_f(v, fh, x + 24, y + 22, "Keep these display settings?", Th.text, 255);
+    char t[96];
+    RtlFormat(t, sizeof(t), "The resolution is now %d x %d.", SW, SH);
+    gfx_text_f(v, f, x + 24, y + 56, t, Th.text2, 255);
+    int s = ModeSecondsLeft();
+    RtlFormat(t, sizeof(t), "Going back to %d x %d in %d second%s.", ModePrevW, ModePrevH, s, s == 1 ? "" : "s");
+    gfx_text_f(v, f, x + 24, y + 80, t, Th.text2, 255);
+    int hv = ModeBtnAt(Mx, My);
+    for (int k = 0; k < 2; k++) {
+        int bx = ModeBtnX(k) - ox, by = ModeBtnY() - oy;
+        bool keep = k == 0;
+        uint32_t fill = keep ? (hv == k ? Th.accent_hover : Th.accent) : (hv == k ? Th.press : Th.hover);
+        gfx_round_fill(v, bx, by, 120, 36, 9, fill, 255);
+        const char *label = keep ? "Keep" : "Revert";
+        gfx_text_f(v, f, bx + (120 - gfx_text_wf(f, label)) / 2, by + (36 - font_height(f)) / 2, label, keep ? Th.on_accent : Th.text, 255);
+    }
+}
+
 static void Compose(int rx, int ry, int rw, int rh)
 {
     CANVAS v = { Bb.px + (size_t)ry * Bb.stride + rx, rw, rh, Bb.stride };
@@ -1382,6 +1431,7 @@ static void Compose(int rx, int ry, int rw, int rh)
     }
     if (!SetupMode && CtxOpen) DrawCtx(&v, rx, ry);
     if (Locked) DrawLock(&v, rx, ry);
+    if (ModeAsk) DrawModeAsk(&v, rx, ry);
     DrawCursor(&v, rx, ry);
 }
 
@@ -1623,6 +1673,44 @@ static void RemapScreen(void)
         w->x = imax(0, imin(w->x, SW - 100));
         w->y = imax(TB_H, imin(w->y, SH - TITLE_H));
     }
+}
+
+static void ApplyScreenChange(void)
+{
+    RemapScreen();
+    BuildWallpaper();
+    BroadcastTheme();
+    DamageAll();
+}
+
+/* Settings asked for a new resolution: switch now, then wait for Keep. Revert, Esc or 15 seconds without an answer bring the old mode back. */
+static void ModeBegin(int w, int h)
+{
+    if (ModeAsk || Locked || (w == SW && h == SH)) return;
+    int pw = SW, ph = SH;
+    if (u_set_mode(w, h) != 0) return;
+    ModePrevW = pw; ModePrevH = ph;
+    ModeAsk = true; ModeT0 = Now; ModeSec = -1;
+    DragWin = ResizeWin = GrabWin = -1;                         /* nothing is half-dragged while the dialog is up */
+    ApplyScreenChange();
+    Mx = imin(Mx, SW - 1); My = imin(My, SH - 1);
+}
+
+static void ModeRevert(void)
+{
+    if (!ModeAsk) return;
+    ModeAsk = false;
+    if (u_set_mode(ModePrevW, ModePrevH) != 0) u_set_mode(Th.res_w >= 640 ? Th.res_w : ModePrevW, Th.res_h >= 480 ? Th.res_h : ModePrevH);
+    ApplyScreenChange();
+}
+
+static void ModeKeep(void)
+{
+    if (!ModeAsk) return;
+    ModeAsk = false;
+    Th.res_w = SW; Th.res_h = SH;
+    theme_save();
+    DamageAll();
 }
 
 static void ReloadSettings(void)
@@ -1937,6 +2025,13 @@ static bool OpenContext(void)
 
 static void MouseButtonsChanged(uint32_t old)
 {
+    if (ModeAsk) {                                  /* only the confirmation answers */
+        if ((Buttons & 1) && !(old & 1)) {
+            int b = ModeBtnAt(Mx, My);
+            if (b == 0) ModeKeep(); else if (b == 1) ModeRevert();
+        }
+        return;
+    }
     if (Locked) {
         if ((Buttons & 1) && !(old & 1) && !Unlocking) {
             if (LockPhase == 0) { LockPhase = 1; RevealT0 = Now; DamageAll(); }          /* a click lifts the cover too */
@@ -2107,6 +2202,7 @@ static void OnMouse(const ABI_INPUT *in, bool absolute)
 
     if (Mx != ox || My != oy) {
         if (Locked) Damage(SW / 2 - 120, SH - 140, 240, 100);          /* hover on the lock screen power buttons */
+        if (ModeAsk) DamageModeAsk();
         Damage(ox - 40, oy - 40, 110, 110);
         Damage(Mx - 40, My - 40, 110, 110);
         if (Marquee) {
@@ -2157,6 +2253,11 @@ static void StartKey(int code)
 
 static void OnKey(const ABI_INPUT *in)
 {
+    if (ModeAsk) {
+        if (in->code == '\n') ModeKeep();
+        else if (in->code == 27) ModeRevert();
+        return;
+    }
     if (Locked) { LockKey(in->code); return; }
     int code = in->code;
     uint32_t mods = in->mods;
@@ -2208,6 +2309,7 @@ static int FindWin(int id) { for (int i = 0; i < MAX_WIN; i++) if (Wins[i].used 
 static void OnMessage(const ABI_MSG *m)
 {
     if (m->type == M_RELOAD) { ReloadSettings(); return; }
+    if (m->type == M_SETMODE) { ModeBegin(((const int32_t *)m->data)[0], ((const int32_t *)m->data)[1]); return; }
 
     if (m->type == M_CREATE) {
         const MCreate *c = (const MCreate *)m->data;
@@ -2335,7 +2437,9 @@ int main(const char *args)
         ABI_INPUT in;
         Now = u_ticks();
         int wait = 250;                  /* idle: input and messages wake us; this only drives the clock check */
-        if (animating) { int64_t left = 16 - (int64_t)(Now - last_frame); wait = left < 1 ? 1 : (int)left; }   /* 60 fps, counted from the start of the last frame */
+        int frame_ms = Th.hz >= 30 ? 1000 / Th.hz : 16;                  /* the refresh rate chosen in Settings */
+        if (ModeAsk) wait = 100;
+        if (animating) { int64_t left = frame_ms - (int64_t)(Now - last_frame); wait = left < 1 ? 1 : (int)left; }   /* counted from the start of the last frame */
         int got = u_input(&in, (uint32_t)wait);
         Now = u_ticks();                 /* we may have slept up to 250 ms: animations must start from the real time */
         if (got == 1) {
@@ -2350,6 +2454,11 @@ int main(const char *args)
         ABI_MSG m;
         Now = u_ticks();
         while (u_msg_recv(&m, 0) == 1) OnMessage(&m);
+
+        if (ModeAsk) {
+            if ((int64_t)(Now - ModeT0) >= MODE_ASK_MS) ModeRevert();
+            else { int s = ModeSecondsLeft(); if (s != ModeSec) { ModeSec = s; DamageModeAsk(); } }
+        }
 
         uint64_t now = u_ticks();
         if (now - last_check > 400) {
