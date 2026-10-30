@@ -126,7 +126,7 @@ Rust-crate `static_fat32` собирается как `staticlib` для `x86_64
   таблицы делает сам скрипт) и линкует `build/netsurf/netsurf`; `build.py` образа кладёт его в `/bin`. Фронтенд:
   `vgui.c` (окно, панель, шрифты, рисование с clip, сокеты и TLS из SDK Vivid; заголовки только Vivid), `ns.c`
   (таблицы NetSurf: окно, plotters, bitmap, layout, таймеры, главный цикл; заголовки только NetSurf), `ns_fetch.c`
-  (fetcher http/https: сокеты ядра, TLS с проверкой сертификатов, chunked, редиректы, cookie; по завершении fetch
+  (fetcher http/https: сокеты ядра, TLS с проверкой сертификатов, chunked, gzip через zlib, редиректы, cookie; по завершении fetch
   надо вызвать `fetch_remove_from_queues`, иначе очередь ядра NetSurf встаёт), `vimg.c` (обработчики PNG и JPEG на
   `user/lib/img.c` вместо libpng/libjpeg; GIF и BMP — libnsgif/libnsbmp; SVG — libsvgtiny, а пути рисует `pl_path` в `ns.c` через сглаженную
   заливку `vgui_path_fill`; CSS `mask-image` не поддерживается). Один экземпляр окна, без JavaScript;

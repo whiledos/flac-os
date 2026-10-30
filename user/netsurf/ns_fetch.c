@@ -21,6 +21,8 @@
 #include "content/urldb.h"
 #include "content/fetchers.h"
 
+#include <zlib.h>
+
 #include "vgui.h"
 
 enum { ST_NEW, ST_RECV_HEADERS, ST_BODY, ST_DONE };
@@ -45,6 +47,8 @@ struct vfetch {
     long body_seen;
     char *location;
     bool sent_headers;
+    bool gz, zinit;                              /* Content-Encoding: gzip, inflated before it goes to the core */
+    z_stream zs;
     bool released;                               /* taken out of the core's fetch ring (frees a slot for queued fetches) */
     struct vfetch *next;
 };
@@ -118,7 +122,7 @@ static void Free(void *handle)
     CloseConn(f);
     nsurl_unref(f->url);
     for (int i = 0; i < f->nheaders; i++) free(f->headers[i]);
-    free(f->post); free(f->hdr); free(f->location);
+    if (f->zinit) inflateEnd(&f->zs);
     free(f);
 }
 
@@ -173,7 +177,7 @@ static bool Connect(struct vfetch *f)
     size_t cap = 2048 + (f->post ? strlen(f->post) : 0) + (cookie ? strlen(cookie) : 0);
     for (int i = 0; i < f->nheaders; i++) cap += strlen(f->headers[i]) + 2;
     char *req = malloc(cap);
-    int n = snprintf(req, cap, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+    int n = snprintf(req, cap, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept-Encoding: gzip\r\nConnection: close\r\n",
                      f->post ? "POST" : "GET", path && plen ? path : "/", hostport, user_agent_string());
     for (int i = 0; i < f->nheaders; i++) {
         if (!strncasecmp(f->headers[i], "Host:", 5) || !strncasecmp(f->headers[i], "Connection:", 11) || !strncasecmp(f->headers[i], "User-Agent:", 11) ||
@@ -206,7 +210,7 @@ static void Finished(struct vfetch *f)
     if (!f->aborted) fetch_send_callback(&msg, f->parent);
 }
 
-static void SendData(struct vfetch *f, const uint8_t *data, size_t len)
+static void Emit(struct vfetch *f, const uint8_t *data, size_t len)
 {
     if (!len || f->aborted) return;
     fetch_msg msg;
@@ -216,6 +220,29 @@ static void SendData(struct vfetch *f, const uint8_t *data, size_t len)
     fetch_send_callback(&msg, f->parent);
 }
 
+/* Body bytes as they came off the wire: inflated first when the server compressed them. */
+static void SendData(struct vfetch *f, const uint8_t *data, size_t len)
+{
+    if (!f->gz) { Emit(f, data, len); return; }
+    if (!f->zinit) {
+        memset(&f->zs, 0, sizeof(f->zs));
+        if (inflateInit2(&f->zs, 15 + 16) != Z_OK) { Fail(f, "gzip: out of memory"); return; }
+        f->zinit = true;
+    }
+    uint8_t out[16384];
+    f->zs.next_in = (Bytef *)data;
+    f->zs.avail_in = (uInt)len;
+    while (f->zs.avail_in && !f->aborted) {
+        f->zs.next_out = out;
+        f->zs.avail_out = sizeof(out);
+        int r = inflate(&f->zs, Z_NO_FLUSH);
+        Emit(f, out, sizeof(out) - f->zs.avail_out);
+        if (r == Z_STREAM_END) break;
+        if (r != Z_OK && r != Z_BUF_ERROR) { Fail(f, "the compressed data is damaged"); return; }
+        if (r == Z_BUF_ERROR) break;
+    }
+}
+
 /* The status line and header lines are in hdr[0..end): report them, then decide what the response is. */
 static void ProcessHeaders(struct vfetch *f, size_t end)
 {
@@ -223,6 +250,12 @@ static void ProcessHeaders(struct vfetch *f, size_t end)
     if (end < 12 || strncmp(p, "HTTP/", 5)) { Fail(f, "the server sent an invalid response"); return; }
     f->http_code = atol(p + 9);
     fetch_set_http_code(f->parent, f->http_code);
+    for (size_t i = 0; i + 20 < end; i++)
+        if ((i == 0 || p[i - 1] == '\n') && !strncasecmp(p + i, "Content-Encoding:", 17)) {
+            const char *v = p + i + 17;
+            while (*v == ' ') v++;
+            if (!strncasecmp(v, "gzip", 4) || !strncasecmp(v, "x-gzip", 6)) f->gz = true;
+        }
     size_t pos = 0;
     while (pos < end && !f->aborted) {
         size_t e = pos;
@@ -234,7 +267,8 @@ static void ProcessHeaders(struct vfetch *f, size_t end)
             m.type = FETCH_HEADER;
             m.data.header_or_data.buf = (const uint8_t *)line;
             m.data.header_or_data.len = linelen;
-            fetch_send_callback(&m, f->parent);
+            bool coded = f->gz && (!strncasecmp(line, "Content-Encoding:", 17) || !strncasecmp(line, "Content-Length:", 15));
+            if (!coded) fetch_send_callback(&m, f->parent);                  /* the core must not see the size of the compressed form */
             if (f->aborted) return;
             const char *v = line;
             #define HDR(name) (linelen > sizeof(name) && !strncasecmp(line, name, sizeof(name) - 1))
