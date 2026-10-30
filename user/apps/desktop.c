@@ -354,7 +354,7 @@ static bool LoadWallpaper(int mode)
 {
     if (mode < 4 || mode > 7) return false;
     char path[64];
-    RtlFormat(path, sizeof(path), "/usr/share/wallpapers/%s.jpg", WallFiles[mode - 4]);
+    RtlFormat(path, sizeof(path), "/usr/share/wallpapers/%s-%s.jpg", WallFiles[mode - 4], Th.dark ? "dark" : "light");     /* the picture follows the theme */
     ABI_STAT st;
     if (u_stat(path, &st) < 0 || st.size < 100) return false;
     uint8_t *buf = malloc((size_t)st.size);

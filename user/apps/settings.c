@@ -201,8 +201,9 @@ static void PageAppearance(void)
     GroupBegin(1);
     y = RowTop();
     int tw = (GW() - 32) / 4;
-    static const uint32_t PicTop[4] = { 0x070A24, 0x3A1C78, 0xC8E8EE, 0x0A0C1C };         /* stand-ins for the four pictures */
-    static const uint32_t PicBot[4] = { 0x5A2A9A, 0xFF8A64, 0xF2C8D8, 0xC4506A };
+    static const uint32_t PicTopD[4] = { 0x070A24, 0x3A1C78, 0x2A3C52, 0x0A0C1C }, PicBotD[4] = { 0x5A2A9A, 0xFF8A64, 0x5A2A52, 0xC4506A };   /* stand-ins for the pictures */
+    static const uint32_t PicTopL[4] = { 0xEEF1FF, 0x8CBEFF, 0xC8E8EE, 0xF8F6FC }, PicBotL[4] = { 0xF4A8E0, 0xFFE8C0, 0xF2C8D8, 0xF8B8A0 };
+    const uint32_t *PicTop = Th.dark ? PicTopD : PicTopL, *PicBot = Th.dark ? PicBotD : PicBotL;
     for (int row = 0; row < 2; row++) {
         for (int k = 0; k < 4; k++) {
             int i = row * 4 + k;
@@ -217,7 +218,7 @@ static void PageAppearance(void)
                 gfx_round_outline(c, x, ty, tw - 12, ROW_H - 12, 6, Th.border, 255);
             }
             if (i == Th.wallpaper) gfx_round_outline(c, x - 2, y + 4, tw - 8, ROW_H - 8, 8, Th.accent, 255);
-            gfx_text_c(c, gfx_font(FONT_UI_S), x + (tw - 12) / 2, y + (ROW_H - 12) / 2 - 2, WallNames[i], i >= 4 ? (k == 2 ? 0x20242C : 0xFFFFFF) : Th.text);
+            gfx_text_c(c, gfx_font(FONT_UI_S), x + (tw - 12) / 2, y + (ROW_H - 12) / 2 - 2, WallNames[i], i >= 4 ? (Th.dark ? 0xFFFFFF : 0x20242C) : Th.text);
             Reg(220 + i, x, y, tw - 8, ROW_H);
         }
         if (row == 0) { GroupEnd(); GroupBegin(1); y = RowTop(); }
