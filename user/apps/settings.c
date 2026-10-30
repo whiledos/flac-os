@@ -416,7 +416,8 @@ static void Act(int id)
 
 int main(const char *args)
 {
-    (void)args;
+    if (args && !strcmp(args, "displays")) Page = P_DISPLAYS;                 /* opened from the desktop menu */
+    else if (args && !strcmp(args, "appearance")) Page = P_APPEARANCE;
     sys1(SYS_SYSINFO, U(&Info));
     Win = gui_create(820, 580, "Settings");
     if (!Win) return 1;

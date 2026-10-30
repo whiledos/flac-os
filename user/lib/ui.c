@@ -400,3 +400,48 @@ void ui_nav_item(CANVAS *c, int x, int y, int w, int h, int icon, const char *la
     ui_icon(c, icon, x + 22, y + h / 2, 18, Th.text);
     gfx_text_f(c, f, x + 42, y + (h - font_height(f)) / 2, label, Th.text, 255);
 }
+
+/* ---- popup menus inside an application window (Files, ...) -------------------------------------------------------------- */
+
+int ui_menu_height(const UI_MENU_ITEM *it, int n)
+{
+    int h = 16;
+    for (int i = 0; i < n; i++) h += 28 + (it[i].sep ? 9 : 0);
+    return h;
+}
+
+static int MenuRowY(const UI_MENU_ITEM *it, int i, int y)
+{
+    int ry = y + 8;
+    for (int k = 0; k <= i; k++) {
+        if (it[k].sep) ry += 9;
+        if (k < i) ry += 28;
+    }
+    return ry;
+}
+
+int ui_menu_hit(const UI_MENU_ITEM *it, int n, int x, int y, int w, int mx, int my)
+{
+    for (int i = 0; i < n; i++) {
+        int ry = MenuRowY(it, i, y);
+        if (mx >= x + 6 && mx < x + w - 6 && my >= ry && my < ry + 28) return i;
+    }
+    return -1;
+}
+
+void ui_menu_draw(CANVAS *c, const UI_MENU_ITEM *it, int n, int x, int y, int w, int hover)
+{
+    int h = ui_menu_height(it, n);
+    FONT *f = gfx_font(FONT_UI);
+    gfx_shadow(c, x, y, w, h, 10, 14, 5, 70);
+    gfx_round_fill(c, x, y, w, h, 10, Th.surface2, 255);
+    gfx_round_outline(c, x, y, w, h, 10, Th.border, 255);
+    for (int i = 0; i < n; i++) {
+        int ry = MenuRowY(it, i, y);
+        bool hov = hover == i && !it[i].disabled;
+        if (it[i].sep) gfx_hline(c, x + 12, ry - 5, w - 24, Th.border);
+        if (hov) gfx_round_fill(c, x + 6, ry, w - 12, 28, 5, Th.accent, 255);
+        if (it[i].check) ui_icon(c, ICON_CHECK, x + 20, ry + 14, 14, hov ? Th.on_accent : Th.accent);
+        gfx_text_f(c, f, x + 36, ry + (28 - font_height(f)) / 2, it[i].label, hov ? Th.on_accent : (it[i].disabled ? Th.text3 : Th.text), 255);
+    }
+}

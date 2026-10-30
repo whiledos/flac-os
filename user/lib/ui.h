@@ -33,4 +33,10 @@ void ui_scrollbar(CANVAS *c, int x, int y, int h, int pos, int view, int total);
 void ui_field(CANVAS *c, int x, int y, int w, int h, const char *text, bool focused);
 void ui_nav_item(CANVAS *c, int x, int y, int w, int h, int icon, const char *label, bool selected, bool hover);
 
+/* a popup menu drawn inside the window: rows of 28 px, separators of 9 px above the rows that have sep set */
+typedef struct UI_MENU_ITEM { const char *label; int id; bool sep, check, disabled; } UI_MENU_ITEM;
+int  ui_menu_height(const UI_MENU_ITEM *it, int n);
+void ui_menu_draw(CANVAS *c, const UI_MENU_ITEM *it, int n, int x, int y, int w, int hover);
+int  ui_menu_hit(const UI_MENU_ITEM *it, int n, int x, int y, int w, int mx, int my);      /* the row under (mx, my), or -1 */
+
 #endif

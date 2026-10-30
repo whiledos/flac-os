@@ -10,6 +10,7 @@
 #include "cursors.h"
 #include "tls.h"
 #include "img.h"
+#include "fileops.h"
 
 #ifndef WM_STATS
 #define WM_STATS 0                     /* print frame statistics to the serial log */
@@ -526,10 +527,12 @@ static int QuickY(void) { return TB_H + 6; }
 /* ---- the context menu: a right click on the desktop, on a window's title bar or on a dock icon -------------------------- */
 
 #define CTX_W 224
-enum { CX_TERMINAL = 1, CX_FILES, CX_WALLPAPER, CX_DARK, CX_ICONS, CX_SETTINGS, CX_LOCK, CX_MIN, CX_MAX, CX_CLOSE, CX_OPEN, CX_SHOW };
+enum { CX_TERMINAL = 1, CX_FILES, CX_WALLPAPER, CX_DARK, CX_ICONS, CX_SETTINGS, CX_LOCK, CX_MIN, CX_MAX, CX_CLOSE, CX_OPEN, CX_SHOW,
+       CX_REFRESH, CX_NEWDIR, CX_NEWTXT, CX_PASTE, CX_DISPLAY, CX_PERSONALIZE, CX_DESKFILES,
+       CX_DOPEN, CX_DCUT, CX_DCOPY, CX_DDELETE, CX_DCONFIRM, CX_DRENAME, CX_DSHOW };
 typedef struct CTXITEM { const char *label; int id; bool sep, check, disabled; } CTXITEM;
-static CTXITEM CtxItems[10];
-static int CtxN, CtxX, CtxY, CtxHover = -1, CtxWin = -1, CtxApp = -1;
+static CTXITEM CtxItems[16];
+static int CtxN, CtxX, CtxY, CtxHover = -1, CtxWin = -1, CtxApp = -1, CtxFile = -1;
 static bool CtxOpen;
 
 static int CtxH(void)
@@ -684,6 +687,112 @@ static void DrawWindow(CANVAS *v, int ox, int oy, const WIN *w, bool active, int
     }
 }
 
+/* ---- the files of ~/Desktop, shown as icons next to the applications ------------------------------------------------------- */
+
+typedef struct DFILE { char name[64]; bool dir; } DFILE;
+#define MAX_DF 40
+static DFILE DFiles[MAX_DF];
+static int NDF, DSel = -1, RenIdx = -1, LastDFile = -1;
+static uint64_t LastDFileClick;
+static char RenBuf[64], DeskDir[160];
+static bool RenFresh;                      /* the name is still selected: the first key replaces it */
+static uint32_t DHash;
+
+static void DeskPos(int i, int *x, int *y)
+{
+    int rows = imax(1, (SH - ICON_Y0 - 20) / 92);
+    *x = (Th.desktop_icons ? 100 : 12) + (i / rows) * 84;          /* the files stand next to the application icons, or alone when those are hidden */
+    *y = ICON_Y0 + (i % rows) * 92;
+}
+
+static void DamageDesk(void) { Damage(0, TB_H, imin(SW, 120 + 84 * (NDF / imax(1, (SH - ICON_Y0 - 20) / 92) + 1)), SH - TB_H); }
+
+/* Reads the folder; true when something changed since the last time. */
+static bool LoadDesktop(void)
+{
+    RtlFormat(DeskDir, sizeof(DeskDir), "%s/Desktop", theme_home());
+    if (!fo_exists(DeskDir)) u_mkdir(DeskDir);
+    DFILE tmp[MAX_DF];
+    int n = 0;
+    ABI_DIRENT d;
+    for (int i = 0; n < MAX_DF && u_readdir(DeskDir, i, &d) == 0; i++) {
+        if (d.name[0] == '.') continue;
+        strlcpy(tmp[n].name, d.name, sizeof(tmp[n].name));
+        tmp[n].dir = (d.attr & ABI_ATTR_DIR) != 0;
+        n++;
+    }
+    for (int i = 1; i < n; i++) {                                          /* folders first, then by name */
+        DFILE t = tmp[i];
+        int j = i - 1;
+        while (j >= 0 && (tmp[j].dir != t.dir ? !tmp[j].dir : stricmp(tmp[j].name, t.name) > 0)) { tmp[j + 1] = tmp[j]; j--; }
+        tmp[j + 1] = t;
+    }
+    uint32_t h = (uint32_t)n * 2654435761u;
+    for (int i = 0; i < n; i++) {
+        for (const char *s = tmp[i].name; *s; s++) h = h * 31 + (uint8_t)*s;
+        h += tmp[i].dir;
+    }
+    if (h == DHash && n == NDF) return false;
+    memcpy(DFiles, tmp, sizeof(DFILE) * (size_t)n);
+    NDF = n;
+    DHash = h;
+    if (DSel >= NDF) DSel = -1;
+    if (RenIdx >= NDF) RenIdx = -1;
+    return true;
+}
+
+static void DeskPath(int i, char *out, size_t cap) { fo_join(out, cap, DeskDir, DFiles[i].name); }
+
+static void DeskOpen(int i)
+{
+    char p[256];
+    DeskPath(i, p, sizeof(p));
+    u_spawn(DFiles[i].dir ? "files" : "notepad", p);
+}
+
+static void DeskSelectName(const char *name)
+{
+    DSel = -1;
+    for (int i = 0; i < NDF; i++) if (!strcmp(DFiles[i].name, name)) DSel = i;
+}
+
+static void DeskRenameStart(int i)
+{
+    RenIdx = i;
+    RenFresh = true;
+    strlcpy(RenBuf, DFiles[i].name, sizeof(RenBuf));
+    DamageDesk();
+}
+
+static void DeskRenameCommit(void)
+{
+    int i = RenIdx;
+    RenIdx = -1;
+    DamageDesk();
+    if (i < 0 || i >= NDF) return;
+    char name[64];
+    int n = 0;
+    for (const char *s = RenBuf; *s && n < 60; s++) if (*s != '/' && *s != '\\') name[n++] = *s;
+    while (n && name[n - 1] == ' ') n--;
+    name[n] = 0;
+    if (!n || !strcmp(name, DFiles[i].name)) return;
+    char from[256], to[256];
+    DeskPath(i, from, sizeof(from));
+    fo_join(to, sizeof(to), DeskDir, name);
+    if (fo_exists(to)) return;
+    if (u_rename(from, to) == 0) { LoadDesktop(); DeskSelectName(name); }
+}
+
+static int DeskAt(int px, int py)
+{
+    for (int i = 0; i < NDF; i++) {
+        int x, y;
+        DeskPos(i, &x, &y);
+        if (Inside(px, py, x, y, 76, 84)) return i;
+    }
+    return -1;
+}
+
 static void MarqueeRect(int *x, int *y, int *w, int *h)
 {
     *x = imin(MqX0, Mx); *y = imin(MqY0, My);
@@ -703,8 +812,7 @@ static void DrawMarquee(CANVAS *v, int ox, int oy)
 static void DrawDesktopIcons(CANVAS *v, int ox, int oy)
 {
     FONT *f = gfx_font(FONT_UI_S);
-    if (!Th.desktop_icons) { DrawMarquee(v, ox, oy); return; }
-    for (int i = 0; i < NAPPS; i++) {
+    for (int i = 0; i < (Th.desktop_icons ? NAPPS : 0); i++) {
         int x = 12 - ox, y = ICON_Y0 + i * 92 - oy;
         if (x + 80 <= 0 || x >= v->w || y + 90 <= 0 || y >= v->h) continue;
         if ((SelMask >> i) & 1) {
@@ -714,6 +822,32 @@ static void DrawDesktopIcons(CANVAS *v, int ox, int oy)
         ui_icon(v, Apps[i].icon, x + 38, y + 28, 40, AppColor(Apps[i].icon));
         char t[40];
         gfx_text_fit(f, Apps[i].label, 72, t, sizeof(t));
+        int tw = gfx_text_wf(f, t);
+        gfx_text_f(v, f, x + 38 - tw / 2 + 1, y + 58 + 1, t, Th.dark ? 0x000000 : 0xFFFFFF, 150);
+        gfx_text_f(v, f, x + 38 - tw / 2, y + 58, t, Th.dark ? 0xFFFFFF : 0x101010, 255);
+    }
+    for (int i = 0; i < NDF; i++) {                                              /* the files of ~/Desktop */
+        int dx, dy;
+        DeskPos(i, &dx, &dy);
+        int x = dx - ox, y = dy - oy;
+        if (x + 80 <= 0 || x >= v->w || y + 90 <= 0 || y >= v->h) continue;
+        if (DSel == i) {
+            gfx_round_fill(v, x, y, 76, 84, 6, Th.accent, 90);
+            gfx_round_outline(v, x, y, 76, 84, 6, Th.accent, 160);
+        }
+        ui_icon(v, DFiles[i].dir ? ICON_FOLDER : ICON_FILE, x + 38, y + 28, 40, AppColor(DFiles[i].dir ? ICON_FOLDER : ICON_FILE));
+        if (RenIdx == i) {
+            gfx_round_fill(v, x - 2, y + 54, 80, 22, 4, Th.surface, 255);
+            gfx_round_outline(v, x - 2, y + 54, 80, 22, 4, Th.accent, 255);
+            char t[64];
+            gfx_text_fit(f, RenBuf, 70, t, sizeof(t));
+            if (RenFresh) gfx_fill_a(v, x + 1, y + 56, imin(gfx_text_wf(f, t) + 2, 76), 16, Th.accent, 110);
+            gfx_text_f(v, f, x + 2, y + 58, t, Th.text, 255);
+            gfx_fill(v, x + 3 + gfx_text_wf(f, t), y + 58, 2, 14, Th.accent);
+            continue;
+        }
+        char t[64];
+        gfx_text_fit(f, DFiles[i].name, 72, t, sizeof(t));
         int tw = gfx_text_wf(f, t);
         gfx_text_f(v, f, x + 38 - tw / 2 + 1, y + 58 + 1, t, Th.dark ? 0x000000 : 0xFFFFFF, 150);
         gfx_text_f(v, f, x + 38 - tw / 2, y + 58, t, Th.dark ? 0xFFFFFF : 0x101010, 255);
@@ -1496,6 +1630,7 @@ static void ReloadSettings(void)
     theme_load();
     RuLayout = Th.layout_ru;
     RemapScreen();
+    LoadDesktop();
     BuildWallpaper();
     BroadcastTheme();
     DamageAll();
@@ -1658,7 +1793,7 @@ static void SlotClick(int si)
 
 static void CtxAdd(const char *label, int id, bool sep, bool check, bool disabled)
 {
-    if (CtxN < 10) CtxItems[CtxN++] = (CTXITEM){ label, id, sep, check, disabled };
+    if (CtxN < 16) CtxItems[CtxN++] = (CTXITEM){ label, id, sep, check, disabled };
 }
 
 static void CtxShow(int x, int y)
@@ -1697,6 +1832,48 @@ static void CtxRun(int id)
     case CX_SHOW: if (win) Raise(CtxWin); break;
     case CX_CLOSE: if (win) { int32_t wid = Wins[CtxWin].id; SendTo(&Wins[CtxWin], M_CLOSE, &wid, sizeof(wid)); } break;
     case CX_OPEN: if (CtxApp >= 0) Launch(Apps[CtxApp].prog); break;
+    case CX_REFRESH: LoadDesktop(); BuildWallpaper(); DamageAll(); break;
+    case CX_NEWDIR: case CX_NEWTXT: {
+        char p[256];
+        if (id == CX_NEWDIR ? fo_new_folder(DeskDir, p, sizeof(p)) : fo_new_text(DeskDir, p, sizeof(p))) {
+            LoadDesktop();
+            DeskSelectName(fo_base(p));
+            if (DSel >= 0) DeskRenameStart(DSel);                                  /* like Windows: the new item asks for its name */
+            DamageDesk();
+        }
+        break;
+    }
+    case CX_PASTE: {
+        char p[256];
+        if (fo_paste(DeskDir, p, sizeof(p))) { LoadDesktop(); DeskSelectName(fo_base(p)); DamageDesk(); }
+        break;
+    }
+    case CX_DISPLAY: u_spawn("settings", "displays"); break;
+    case CX_PERSONALIZE: u_spawn("settings", "appearance"); break;
+    case CX_DESKFILES: u_spawn("files", DeskDir); break;
+    case CX_DOPEN: if (CtxFile >= 0 && CtxFile < NDF) DeskOpen(CtxFile); break;
+    case CX_DSHOW: u_spawn("files", DeskDir); break;
+    case CX_DCUT: case CX_DCOPY:
+        if (CtxFile >= 0 && CtxFile < NDF) { char p[256]; DeskPath(CtxFile, p, sizeof(p)); fo_clip_set(p, id == CX_DCUT); }
+        break;
+    case CX_DRENAME: if (CtxFile >= 0 && CtxFile < NDF) { DSel = CtxFile; DeskRenameStart(CtxFile); } break;
+    case CX_DDELETE:                                                               /* asks once more, in the same place */
+        CtxN = 0;
+        CtxAdd("Delete it for good?", 0, false, false, true);
+        CtxAdd("Delete", CX_DCONFIRM, false, false, false);
+        CtxAdd("Cancel", 0, false, false, false);
+        CtxShow(CtxX, CtxY);
+        break;
+    case CX_DCONFIRM:
+        if (CtxFile >= 0 && CtxFile < NDF) {
+            char p[256];
+            DeskPath(CtxFile, p, sizeof(p));
+            fo_remove(p);
+            DSel = -1;
+            LoadDesktop();
+            DamageDesk();
+        }
+        break;
     }
 }
 
@@ -1704,7 +1881,7 @@ static void CtxRun(int id)
 static bool OpenContext(void)
 {
     CloseMenus();
-    CtxN = 0; CtxWin = -1; CtxApp = -1;
+    CtxN = 0; CtxWin = -1; CtxApp = -1; CtxFile = -1;
     if (My < TB_H) return false;
     LayoutTaskbar();
     int si = SlotAt(Mx, My);
@@ -1732,13 +1909,34 @@ static bool OpenContext(void)
         CtxShow(Mx, My);
         return true;
     }
-    CtxAdd("New Terminal", CX_TERMINAL, false, false, false);
-    CtxAdd("Files", CX_FILES, false, false, false);
-    CtxAdd("Next wallpaper", CX_WALLPAPER, true, false, false);
+    int df = DeskAt(Mx, My);
+    if (df >= 0) {                                                                  /* a file or folder on the desktop */
+        CtxFile = df;
+        DSel = df;
+        DamageDesk();
+        CtxAdd(DFiles[df].dir ? "Open" : "Open with Notepad", CX_DOPEN, false, false, false);
+        CtxAdd("Show in Files", CX_DSHOW, false, false, false);
+        CtxAdd("Cut", CX_DCUT, true, false, false);
+        CtxAdd("Copy", CX_DCOPY, false, false, false);
+        CtxAdd("Delete", CX_DDELETE, true, false, false);
+        CtxAdd("Rename", CX_DRENAME, false, false, false);
+        CtxShow(Mx, My);
+        return true;
+    }
+    char clip[256];
+    bool has_clip = fo_clip_get(clip, sizeof(clip), 0);
+    CtxAdd("Refresh", CX_REFRESH, false, false, false);
+    CtxAdd("New folder", CX_NEWDIR, true, false, false);
+    CtxAdd("New text document", CX_NEWTXT, false, false, false);
+    CtxAdd("Paste", CX_PASTE, true, false, !has_clip);
+    CtxAdd("Desktop icons", CX_ICONS, true, Th.desktop_icons, false);
+    CtxAdd("Next wallpaper", CX_WALLPAPER, false, false, false);
     CtxAdd("Dark appearance", CX_DARK, false, Th.dark, false);
-    CtxAdd("Desktop icons", CX_ICONS, false, Th.desktop_icons, false);
-    CtxAdd("Settings", CX_SETTINGS, true, false, false);
-    CtxAdd("Lock Screen", CX_LOCK, false, false, !CanLock());
+    CtxAdd("Open in Terminal", CX_TERMINAL, true, false, false);
+    CtxAdd("Open Desktop folder", CX_DESKFILES, false, false, false);
+    CtxAdd("Display settings", CX_DISPLAY, true, false, false);
+    CtxAdd("Personalize", CX_PERSONALIZE, false, false, false);
+    CtxAdd("Lock Screen", CX_LOCK, true, false, !CanLock());
     CtxShow(Mx, My);
     return true;
 }
@@ -1752,7 +1950,11 @@ static void MouseButtonsChanged(uint32_t old)
         }
         return;
     }
-    if ((Buttons & 2) && !(old & 2) && !SetupMode && GrabWin < 0 && ResizeWin < 0 && DragWin < 0 && OpenContext()) return;
+    if ((Buttons & 2) && !(old & 2) && !SetupMode && GrabWin < 0 && ResizeWin < 0 && DragWin < 0) {
+        if (OpenContext()) return;
+        int rpart = 0, ridx = HitWin(Mx, My, &rpart);
+        if (ridx >= 0 && rpart == 1) { Raise(ridx); GrabWin = ridx; ForwardMouse(ridx, 0); return; }      /* a right click inside a window belongs to the application */
+    }
     bool down = (Buttons & 1) && !(old & 1);
     bool up = !(Buttons & 1) && (old & 1);
 
@@ -1778,6 +1980,7 @@ static void MouseButtonsChanged(uint32_t old)
     }
     if (!down) {
         if (GrabWin >= 0 && Wins[GrabWin].used) ForwardMouse(GrabWin, 0);
+        if (!(Buttons & 3)) GrabWin = -1;                                  /* every button is up: the grab ends */
         return;
     }
 
@@ -1857,8 +2060,20 @@ setup_hit:;
         return;
     }
 
+    if (RenIdx >= 0 && DeskAt(Mx, My) != RenIdx) DeskRenameCommit();
+    {
+        int df = DeskAt(Mx, My);
+        if (df >= 0) {
+            uint64_t now = u_ticks();
+            if (LastDFile == df && now - LastDFileClick < 500) { DeskOpen(df); LastDFile = -1; }
+            else { LastDFile = df; LastDFileClick = now; }
+            if (DSel != df || SelMask) { DSel = df; SelMask = 0; DamageDesk(); }
+            return;
+        }
+    }
     for (int i = 0; i < NAPPS && Th.desktop_icons; i++) {
         if (!Inside(Mx, My, 12, ICON_Y0 + i * 92, 76, 84)) continue;
+        DSel = -1;
         uint64_t now = u_ticks();
         if (LastIconIdx == i && now - LastIconClick < 500) { Launch(Apps[i].prog); LastIconIdx = -1; }
         else { LastIconIdx = i; LastIconClick = now; }
@@ -1866,6 +2081,7 @@ setup_hit:;
         return;
     }
     if (SelMask) { SelMask = 0; Damage(0, 0, 100, SH); }
+    if (DSel >= 0) { DSel = -1; DamageDesk(); }
     Marquee = true; MqX0 = Mx; MqY0 = My;                     /* empty desktop: start a rubber-band selection */
 }
 
@@ -1951,6 +2167,28 @@ static void OnKey(const ABI_INPUT *in)
     int code = in->code;
     uint32_t mods = in->mods;
 
+    if (RenIdx >= 0) {                                                               /* typing the new name of a desktop item */
+        if (code == '\n') DeskRenameCommit();
+        else if (code == 27) { RenIdx = -1; DamageDesk(); }
+        else if (code == '\b') {
+            if (RenFresh) { RenBuf[0] = 0; RenFresh = false; DamageDesk(); return; }
+            size_t l = strlen(RenBuf);
+            while (l > 0 && ((uint8_t)RenBuf[l - 1] & 0xC0) == 0x80) l--;
+            if (l > 0) RenBuf[l - 1] = 0;
+            DamageDesk();
+        } else {
+            if (RuLayout && code < 0x100) code = (int)RuMap(code);
+            if (code >= 0x20 && code < 0x10000) {
+                if (RenFresh) { RenBuf[0] = 0; RenFresh = false; }
+                size_t l = strlen(RenBuf);
+                char enc[4];
+                int n = utf8_encode((uint32_t)code, enc);
+                if (l + (size_t)n < sizeof(RenBuf) - 1) { memcpy(RenBuf + l, enc, (size_t)n); RenBuf[l + (size_t)n] = 0; }
+            }
+            DamageDesk();
+        }
+        return;
+    }
     if (code == ABI_KEY_SUPER) { if (StartOpen) { CloseMenus(); DamageTaskbar(); } else OpenStart(1); return; }
     if (code == ' ' && (mods & 2)) { RuLayout = !RuLayout; Th.layout_ru = RuLayout; theme_save(); DamageTaskbar(); return; }
     if (code == '\t' && (mods & 4) && NOrder > 1) { Raise(Order[0]); return; }
@@ -2068,6 +2306,7 @@ int main(const char *args)
 {
     (void)args;
     LoadUser();                                   /* first: it tells which home directory the settings come from */
+    LoadDesktop();
     theme_user_refresh();
     u_mkdir(theme_config_dir());
     theme_load();
@@ -2121,6 +2360,7 @@ int main(const char *args)
         uint64_t now = u_ticks();
         if (now - last_check > 400) {
             last_check = now;
+            if (RenIdx < 0 && !SetupMode && LoadDesktop()) DamageDesk();                 /* another window changed ~/Desktop */
             for (int i = 0; i < MAX_WIN; i++) if (Wins[i].used && !PidAlive(Wins[i].pid)) RemoveWindow(i);
             ABI_TIME t;
             u_time(&t);
