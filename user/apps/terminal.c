@@ -13,7 +13,7 @@ typedef struct CELL { uint32_t cp; uint8_t fg, bg; } CELL;
 typedef struct SCHEME { const char *name; uint32_t fg, bg; uint32_t pal[16]; } SCHEME;
 
 static const SCHEME Schemes[4] = {
-    { "Vivid", 0xFFFFFF, 0x202127, { 0x202127, 0xFF6B68, 0x5FD38D, 0xF2C35E, 0x6CB6FF, 0xC792EA, 0x4EC9D4, 0xE6E6E6,
+    { "FlacOS", 0xFFFFFF, 0x202127, { 0x202127, 0xFF6B68, 0x5FD38D, 0xF2C35E, 0x6CB6FF, 0xC792EA, 0x4EC9D4, 0xE6E6E6,
                                       0x5C6370, 0xFF8582, 0x7BE8A6, 0xFFD97A, 0x8CC8FF, 0xD9A8F5, 0x73DCE5, 0xFFFFFF } },
     { "Campbell", 0xCCCCCC, 0x0C0C0C, { 0x0C0C0C, 0xC50F1F, 0x13A10E, 0xC19C00, 0x0037DA, 0x881798, 0x3A96DD, 0xCCCCCC,
                                         0x767676, 0xE74856, 0x16C60C, 0xF9F1A5, 0x3B78FF, 0xB4009E, 0x61D6D6, 0xF2F2F2 } },
@@ -336,7 +336,7 @@ int main(const char *args)
     gui_set_min_size(Win, 300, 160);
     Relayout();
     ClearLine(0);
-    const char *hello = "Vivid terminal - zsh on the static kernel. Tab completes, Ctrl+Space switches EN/RU.\n";
+    const char *hello = "FlacOS terminal - zsh on the static kernel. Tab completes, Ctrl+Space switches EN/RU.\n";
     PutStr(hello, strlen(hello));
     ShowPrompt();
     Rewrite();

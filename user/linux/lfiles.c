@@ -159,7 +159,7 @@ void lmain(u64 *sp)
     /* file-backed mmap: a private copy of /etc/hostname */
     fd = SYS(2, "/etc/hostname", O_RDONLY, 0, 0, 0, 0);
     i64 m = SYS(9, 0, 4096, 1, 2, fd, 0);
-    check("mmap of a file", fd >= 3 && m > 0 && seq((const char *)m, "vivid", 5));
+    check("mmap of a file", fd >= 3 && m > 0 && seq((const char *)m, "flac\n", 5));
     SYS(3, fd, 0, 0, 0, 0, 0);
 
     check("open of a missing file gives ENOENT", SYS(2, "/no/such/file", O_RDONLY, 0, 0, 0, 0) == -2);

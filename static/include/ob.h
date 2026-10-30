@@ -4,10 +4,10 @@
  * Every named kernel entity (devices, drivers, symbolic links) is an OBJECT
  * living in one hierarchical namespace rooted at "\". Lookups follow symbolic
  * links and stop at the first non-directory object, handing the unparsed rest
- * of the path to the caller - that is how "S:\Vivid\System" reaches the file
+ * of the path to the caller - that is how "S:\FlacOS\System" reaches the file
  * system driver:
  *
- *     \DosDevices\S:  ->  \Device\Harddisk0\Partition1   (device) + "\Vivid\System"
+ *     \DosDevices\S:  ->  \Device\Harddisk0\Partition1   (device) + "\FlacOS\System"
  */
 #ifndef OB_H
 #define OB_H

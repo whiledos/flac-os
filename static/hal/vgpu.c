@@ -232,7 +232,7 @@ void HalVgpuRelease(void)
     Active = false;
 }
 
-/* Boot splash: the Vivid mark on a dark gradient, drawn straight into the scan-out buffer. */
+/* Boot splash: the FlacOS mark on a dark gradient, drawn straight into the scan-out buffer. */
 static void Splash(void)
 {
     static const int L[3][4] = { { -36, 0, 0, -36 }, { -28, 28, 28, -28 }, { 0, 36, 36, 0 } };

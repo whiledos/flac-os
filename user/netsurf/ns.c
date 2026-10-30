@@ -1,8 +1,8 @@
 /*
- * NetSurf for Vivid: the frontend. NetSurf (the browser engine: HTML5 parsing, CSS, layout, images) runs as a
+ * NetSurf for FlacOS: the frontend. NetSurf (the browser engine: HTML5 parsing, CSS, layout, images) runs as a
  * Linux program on the Linux ABI layer; this file provides what a NetSurf frontend must: a window with a page
- * area, plotters that draw into it, font metrics, bitmaps, timers, and the main loop. The Vivid side (the window,
- * fonts, network) is in vgui.c; this file never includes a Vivid header.
+ * area, plotters that draw into it, font metrics, bitmaps, timers, and the main loop. The FlacOS side (the window,
+ * fonts, network) is in vgui.c; this file never includes a FlacOS header.
  */
 #include <stdbool.h>
 #include <stdio.h>

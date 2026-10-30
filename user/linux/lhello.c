@@ -1,6 +1,6 @@
 /*
  * Linux-ABI smoke test: a static x86-64 program with no libc that talks to the kernel with raw Linux system
- * calls. It is NOT linked against the Vivid SDK and is built without the Vivid OSABI marker, so the kernel
+ * calls. It is NOT linked against the FlacOS SDK and is built without the FlacOSABI marker, so the kernel
  * runs it through the Linux compatibility layer (static/ke/linux.c). Compiled with SSE on, like real programs.
  */
 typedef unsigned long u64;
@@ -54,7 +54,7 @@ void lmain(u64 *sp)
     while (*e) e++;
     u64 *auxv = (u64 *)(e + 1);
 
-    out("Hello from a Linux program on Vivid!\n");
+    out("Hello from a Linux program on FlacOS!\n");
     out("argc = "); outnum(argc); out("\n");
     for (i64 i = 0; i < argc; i++) { out("argv["); outnum(i); out("] = "); out(argv[i]); out("\n"); }
     out("envp[0] = "); out(envp[0] ? envp[0] : "(none)"); out("\n");

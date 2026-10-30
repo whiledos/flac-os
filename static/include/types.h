@@ -12,7 +12,7 @@
 #include <stdbool.h>
 #include <stdarg.h>
 
-#define STATIC_NAME         "static"      /* the kernel; the operating system is called Vivid */
+#define STATIC_NAME         "static"      /* the kernel; the operating system is called FlacOS */
 #define STATIC_VERSION_STR  "0.1.0"
 #define STATIC_ARCH         "x86-64"
 

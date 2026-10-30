@@ -82,12 +82,12 @@ static void ShellThread(void *arg)
 
 bool ConInteractive;
 
-/* /etc/vivid/system.ini: "session=desktop" starts the GUI, anything else the text console. */
+/* /etc/flac/system.ini: "session=desktop" starts the GUI, anything else the text console. */
 static bool DesktopSession(void)
 {
     char buf[512];
     size_t got = 0;
-    if (!ST_SUCCESS(VfsRead("/etc/vivid/system.ini", 0, buf, sizeof(buf) - 1, &got))) return false;
+    if (!ST_SUCCESS(VfsRead("/etc/flac/system.ini", 0, buf, sizeof(buf) - 1, &got))) return false;
     buf[got] = 0;
     return strstr(buf, "session=desktop") != 0;
 }

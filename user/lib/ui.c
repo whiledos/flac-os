@@ -314,9 +314,9 @@ void ui_toggle(CANVAS *c, int x, int y, bool on, int state)
     gfx_circle(c, kx + 5, y + 10, state == UI_PRESSED ? 6 : 5, on ? Th.on_accent : Th.text2, 255);
 }
 
-/* The Vivid mark: three diagonals from bottom-left to top-right, the middle one longest. Smooth round-capped
+/* The FlacOS mark: three diagonals from bottom-left to top-right, the middle one longest. Smooth round-capped
  * strokes by 4x4 supersampling; 'size' is the width of the box in pixels. */
-void ui_vivid_mark(CANVAS *c, int cx, int cy, int size, uint32_t color)
+void ui_flac_mark(CANVAS *c, int cx, int cy, int size, uint32_t color)
 {
     static const int L[3][4] = { { -36, 0, 0, -36 }, { -28, 28, 28, -28 }, { 0, 36, 36, 0 } };   /* 1/4 px at size 24 */
     int R = size / 2, hw = size * 5 / 24 < 3 ? 3 : size * 5 / 24;

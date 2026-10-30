@@ -1,5 +1,5 @@
 /*
- * The http and https fetchers of the Vivid NetSurf port: HTTP/1.1 over the kernel's sockets (vnet_*) and the TLS
+ * The http and https fetchers of the FlacOS NetSurf port: HTTP/1.1 over the kernel's sockets (vnet_*) and the TLS
  * client with certificate verification (vtls_*). One connection per request (Connection: close), chunked bodies,
  * redirects handed to NetSurf's core. Connecting and the TLS handshake block; the transfer itself is polled.
  */

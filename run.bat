@@ -1,5 +1,5 @@
 @echo off
-rem Starts Vivid OS in QEMU.
+rem Starts FlacOS in QEMU.
 rem   run.bat            build if needed, then start
 rem   run.bat rebuild    always rebuild first
 rem   run.bat serial     also attach the serial console (COM1) to this window
@@ -10,8 +10,8 @@ set "ROOT=%~dp0"
 set "SCOOP_DIR=%SCOOP%"
 if "%SCOOP_DIR%"=="" set "SCOOP_DIR=%USERPROFILE%\scoop"
 
-rem ---- QEMU is the default; set VIVID_VM=vmware to run in VMware Workstation/Player instead ----
-if /i not "%VIVID_VM%"=="vmware" goto :qemu
+rem ---- QEMU is the default; set FLAC_VM=vmware to run in VMware Workstation/Player instead ----
+if /i not "%FLAC_VM%"=="vmware" goto :qemu
 if /i "%~1"=="rebuild" python "%ROOT%build.py" clean
 python "%ROOT%build.py" vmware
 set "RC=%errorlevel%"
@@ -55,7 +55,7 @@ if /i "%~1"=="install" python "%ROOT%build.py" mktarget
 if /i "%~1"=="install" set "DISK1=-drive file=%ROOT%build\target.img,format=raw,if=ide,index=1"
 if /i "%~1"=="installed" set "DISK0=%ROOT%build\target.img"
 if /i "%~1"=="installed" if not exist "%DISK0%" (
-    echo There is no installed system yet: run "run.bat install" and use Applications ^> Install Vivid first.
+    echo There is no installed system yet: run "run.bat install" and use Applications ^> Install FlacOS first.
     exit /b 1
 )
 
@@ -72,7 +72,7 @@ endlocal
 exit /b 0
 
 :run
-"%QEMU%" -accel %~1 -name "Vivid OS" -machine pc -m 256M -cpu qemu64,-svm ^
+"%QEMU%" -accel %~1 -name "FlacOS" -machine pc -m 256M -cpu qemu64,-svm ^
   -drive if=pflash,format=raw,readonly=on,file="%CODE%" ^
   -drive if=pflash,format=raw,file="%VARS%" ^
   -drive file="%DISK0%",format=raw,if=ide,index=0 %DISK1% ^

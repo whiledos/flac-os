@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless smoke test: boots Vivid in QEMU, types commands over the serial
+"""Headless smoke test: boots FlacOS in QEMU, types commands over the serial
 console and optionally saves a screenshot of the framebuffer.
 
     python tools/qtest.py [--shot out.png] [--wait N] "dir" "type readme.txt" ...

@@ -28,7 +28,7 @@ static int NPci;
 static const struct { int w, h; } Modes[] = { { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1366, 768 }, { 1600, 900 }, { 1920, 1080 } };
 #define NMODES ((int)(sizeof(Modes) / sizeof(Modes[0])))
 static const char *const WallNames[4] = { "Bloom", "Gradient", "Waves", "Solid" };
-static const char *const SchemeNames[4] = { "Vivid", "Campbell", "One Dark", "Solarized" };
+static const char *const SchemeNames[4] = { "FlacOS", "Campbell", "One Dark", "Solarized" };
 
 static void Reg(int id, int x, int y, int w, int h)
 {
@@ -135,7 +135,7 @@ static void PageSystem(void)
     gfx_circle(c, x + 44, RowY + 48, 24, Th.accent, 255);
     ui_icon(c, ICON_PERSON, x + 44, RowY + 48, 26, 0xFFFFFF);
     gfx_text_f(c, gfx_font(FONT_UI_H), x + 84, RowY + 16, "admin@static", Th.text, 255);
-    gfx_text_f(c, fs, x + 84, RowY + 52, "Vivid 0.1.0 (x86-64)  -  static kernel, C + Rust", Th.text2, 255);
+    gfx_text_f(c, fs, x + 84, RowY + 52, "FlacOS 0.1.0 (x86-64)  -  static kernel, C + Rust", Th.text2, 255);
     RowY += 108;
 
     ui_card(c, x, RowY, w, 150);
@@ -315,7 +315,7 @@ static void PageAbout(void)
         gfx_text_f(c, f, x + 230, RowY + 10 + i * 30, Pci[i].name, Th.text, 255);
     }
     RowY += (NPci ? NPci : 1) * 30 + 28;
-    gfx_text_f(c, fb, x + 4, RowY, "Vivid 0.1.0", Th.text, 255);
+    gfx_text_f(c, fb, x + 4, RowY, "FlacOS 0.1.0", Th.text, 255);
     RowY += 28;
 }
 

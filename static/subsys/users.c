@@ -5,8 +5,8 @@
 #include "fs.h"
 #include "shell.h"
 
-#define USERS_INI   "/etc/vivid/users.ini"
-#define LEGACY_INI  "/etc/vivid/user.ini"
+#define USERS_INI   "/etc/flac/users.ini"
+#define LEGACY_INI  "/etc/flac/user.ini"
 
 static USER Users[USER_MAX];
 static int NUsers;
@@ -108,7 +108,7 @@ static void Save(void)
         io += (size_t)RtlFormat(ini + io, sizeof(ini) - io, "[%s]\nuid=%u\nsalt=%s\nhash=%s\nhome=%s\n\n", u->name, u->uid, u->salt, u->hash, u->home);
         po += (size_t)RtlFormat(pw + po, sizeof(pw) - po, "%s:x:%u:%u:%s:%s:/bin/zsh\n", u->name, u->uid, u->uid, u->name, u->home);
     }
-    MakeDir("/etc/vivid");
+    MakeDir("/etc/flac");
     WriteFile(USERS_INI, ini);
     WriteFile("/etc/passwd", pw);
     if (NUsers) {
@@ -199,7 +199,7 @@ static void MakeHome(const USER *u)
     RtlFormat(p, sizeof(p), "%s/readme.txt", u->home);
     if (!ST_SUCCESS(VfsStat(p, &fi))) {
         char t[200];
-        RtlFormat(t, sizeof(t), "Welcome to Vivid, %s.\n\nThis is your home directory (%s).\nYour settings are in .config.\n", u->name, u->home);
+        RtlFormat(t, sizeof(t), "Welcome to FlacOS, %s.\n\nThis is your home directory (%s).\nYour settings are in .config.\n", u->name, u->home);
         WriteFile(p, t);
     }
 }

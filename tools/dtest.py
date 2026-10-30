@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Desktop smoke test: boots Vivid headless, drives mouse/keyboard through QMP, takes screenshots.
+"""Desktop smoke test: boots FlacOS headless, drives mouse/keyboard through QMP, takes screenshots.
 
     python tools/dtest.py wait 6 shot a.png moveto 40 100 click type "hello" shot b.png
 

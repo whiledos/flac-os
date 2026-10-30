@@ -1,6 +1,6 @@
-# Vivid OS
+# FlacOS
 
-An educational x86-64 operating system. The kernel is called **static** (`static.sys`, C + Rust); the system itself is **Vivid**.
+An educational x86-64 operating system. The kernel is called **static** (`static.sys`, C + Rust); the system itself is **FlacOS**.
 It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation (script provided, not tested on a live install).
 
 ## Features
@@ -11,7 +11,7 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
   wallpaper blur and a lock screen.
 - **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, CSS subset, PNG/JPEG/GIF, no JS), monitor, installer.
 - **Linux programs:** static x86-64 ELF and static-PIE binaries run through a Linux syscall layer (files, fork/execve/wait4, pipes, tty).
-- **NetSurf:** the NetSurf 3.11 browser (full HTML5/CSS engine) ported as a Linux static executable with a Vivid frontend
+- **NetSurf:** the NetSurf 3.11 browser (full HTML5/CSS engine) ported as a Linux static executable with a FlacOS frontend
   (window, HTTP/HTTPS with verified certificates, PNG/JPEG/GIF/BMP and SVG, cookies); optional, built by `tools/netsurf/`.
 - **Sound:** Intel AC97 output (48 kHz stereo); `beep`, `play file.wav`, `volume`; `/dev/dsp` (OSS) for Linux programs.
 - **Users:** several accounts, each with its own `/home/<name>` and `~/.config`; sign-in on the lock screen and in the text console; `useradd`, `passwd`, `userdel`, `su`.
@@ -33,14 +33,14 @@ run.bat rebuild         rebuild from scratch
 run.bat serial          also attach the kernel log (COM1) to the console
 run.bat install         live system + blank second disk (build\target.img) to install onto
 run.bat installed       boot the installed system (build\target.img)
-set VIVID_VM=vmware     run in VMware Workstation/Player instead
-set VIVID_AUDIO=wav:out.wav  record the sound card to a file (default: dsound; none = silent)
+set FLAC_VM=vmware     run in VMware Workstation/Player instead
+set FLAC_AUDIO=wav:out.wav  record the sound card to a file (default: dsound; none = silent)
 ```
 
 ```
 python build.py                          kernel + apps + disk image build/static.img
 python build.py --session console        text console image instead of the desktop
-python build.py mktarget                 blank disk build/target.img (size: VIVID_TARGET_MB, default 64)
+python build.py mktarget                 blank disk build/target.img (size: FLAC_TARGET_MB, default 64)
 python tools/qtest.py "uname -a" ...     console test over serial (needs --session console)
 python tools/dtest.py ...                desktop test: mouse, keys, screenshot (see the file's docstring)
 ```
@@ -51,7 +51,7 @@ python tools/netsurf/build.py            build build/netsurf/netsurf; python bui
 ```
 
 NetSurf starts from Applications > NetSurf, or `netsurf <address>` in the terminal. No JavaScript; tabs (Ctrl+T new, Ctrl+W close); PNG and JPEG
-go through the Vivid decoders (`user/lib/img.c`, `user/netsurf/vimg.c`).
+go through the FlacOS decoders (`user/lib/img.c`, `user/netsurf/vimg.c`).
 
 `run.bat` must keep CRLF line endings.
 

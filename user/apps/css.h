@@ -1,5 +1,5 @@
 /*
- * css.h - the CSS subset of the Vivid browser.
+ * css.h - the CSS subset of the FlacOS browser.
  *
  * Selectors: *, tag, .class, #id, any compound of those (div.note#top), comma lists and descendant chains
  * ("ul li a", "ul > li"). Rules with pseudo-classes, attribute selectors or sibling combinators are skipped.

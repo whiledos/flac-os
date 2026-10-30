@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Runs the Vivid boot disk in VMware Workstation / Player instead of QEMU.
+"""Runs the FlacOS boot disk in VMware Workstation / Player instead of QEMU.
 
-    python build.py vmware        # build, then create build/vivid.vmx + build/static.vmdk and start the VM
+    python build.py vmware        # build, then create build/flac.vmx + build/static.vmdk and start the VM
 
 The raw disk image (build/static.img) is wrapped by a tiny "monolithicFlat" VMDK descriptor, so nothing is
 copied or converted. The VM is UEFI (Limine boots from the ESP), 256 MB, one PS/2 keyboard/mouse (the VMware
@@ -55,12 +55,12 @@ def write_vmdk(img):
 
 
 def write_vmx():
-    vmx = BUILD / "vivid.vmx"
+    vmx = BUILD / "flac.vmx"
     lines = [
         '.encoding = "UTF-8"',
         'config.version = "8"',
         'virtualHW.version = "19"',
-        'displayName = "Vivid OS"',
+        'displayName = "FlacOS"',
         'guestOS = "other-64"',
         'firmware = "efi"',
         'uefi.secureBoot.enabled = "FALSE"',

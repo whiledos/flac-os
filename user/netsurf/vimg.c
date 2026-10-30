@@ -1,5 +1,5 @@
 /*
- * vimg - PNG and JPEG content handlers for NetSurf that decode with the Vivid image library (user/lib/img.c)
+ * vimg - PNG and JPEG content handlers for NetSurf that decode with the FlacOS image library (user/lib/img.c)
  * instead of libpng and libjpeg. They stand in for nspng_init and nsjpeg_init; GIF and BMP use NetSurf's own
  * libnsgif and libnsbmp. NetSurf headers only (img.h has no names that clash).
  */

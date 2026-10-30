@@ -25,7 +25,7 @@ void ui_card(CANVAS *c, int x, int y, int w, int h);
 void ui_button(CANVAS *c, int x, int y, int w, int h, const char *label, int state, bool accent);
 void ui_icon_button(CANVAS *c, int x, int y, int w, int h, int icon, const char *label, int state);
 void ui_toggle(CANVAS *c, int x, int y, bool on, int state);                   /* 40x20 */
-void ui_vivid_mark(CANVAS *c, int cx, int cy, int size, uint32_t color);      /* the three-diagonal Vivid logo */
+void ui_flac_mark(CANVAS *c, int cx, int cy, int size, uint32_t color);      /* the three-diagonal FlacOS logo */
 void ui_toggle_p(CANVAS *c, int x, int y, int p256, int state);               /* animated, 40x22 */
 void ui_checkbox(CANVAS *c, int x, int y, bool on);                             /* 18x18 */
 void ui_radio(CANVAS *c, int x, int y, bool on);                                /* 18x18 */

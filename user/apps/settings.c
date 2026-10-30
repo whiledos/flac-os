@@ -271,8 +271,8 @@ static void PageAbout(void)
     gfx_round_fill(c, GX(), Y, GW(), 88, 10, Th.surface, 255);
     gfx_round_outline(c, GX(), Y, GW(), 88, 10, Th.border, 255);
     gfx_round_fill(c, GX() + 18, Y + 16, 56, 56, 14, Th.accent, 255);
-    ui_vivid_mark(c, GX() + 46, Y + 44, 36, 0xFFFFFF);
-    gfx_text_f(c, gfx_font(FONT_UI_H), GX() + 92, Y + 16, "Vivid", Th.text, 255);
+    ui_flac_mark(c, GX() + 46, Y + 44, 36, 0xFFFFFF);
+    gfx_text_f(c, gfx_font(FONT_UI_H), GX() + 92, Y + 16, "FlacOS", Th.text, 255);
     gfx_text_f(c, gfx_font(FONT_UI), GX() + 92, Y + 48, "Version 0.1.0", Th.text2, 255);
     Y += 112;
     char b[96];
@@ -290,7 +290,7 @@ static void PageAbout(void)
     GroupEnd();
     Caption("System");
     GroupBegin(3);
-    RowValue("Device name", "vivid");
+    RowValue("Device name", "flac");
     RowValue("Kernel", "static 0.1.0 (C + Rust, x86-64)");
     uint64_t s = st.uptime_ms / 1000;
     RtlFormat(b, sizeof(b), "%llu:%02llu:%02llu", (unsigned long long)(s / 3600), (unsigned long long)(s / 60 % 60), (unsigned long long)(s % 60));

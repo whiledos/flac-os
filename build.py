@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build system for the Vivid OS (C + Rust kernel, FAT32 boot disk, QEMU).
+"""Build system for the FlacOS (C + Rust kernel, FAT32 boot disk, QEMU).
 
     python build.py            build kernel + disk image
     python build.py run        build and start QEMU (window)
@@ -32,7 +32,7 @@ TOOL_DIRS = [
 
 DISK_SECTORS = 64 * 1024 * 2  # 64 MiB
 STATIC_VERSION = "0.1.0"      # keep in sync with static/include/types.h
-ELFOSABI_VIVID = 0x56         # keep in sync with static/include/proc.h
+ELFOSABI_FLAC = 0x56         # keep in sync with static/include/proc.h
 
 
 def find(name):
@@ -110,7 +110,7 @@ def build_user():
         exe = out_dir / app.stem
         run([lld, "-nostdlib", "-static", "-N", "-T", USER / "user.ld", "-o", exe, *libobjs, o])
         data = bytearray(exe.read_bytes())
-        data[7] = ELFOSABI_VIVID                 # e_ident[EI_OSABI]: the kernel runs everything without it as a Linux program
+        data[7] = ELFOSABI_FLAC                 # e_ident[EI_OSABI]: the kernel runs everything without it as a Linux program
         exe.write_bytes(data)
         result[app.stem] = exe
     return result
@@ -135,7 +135,7 @@ def build_musl():
 
 
 def build_linux():
-    """Builds user/linux/*.c as plain static Linux executables (no Vivid SDK, no OSABI marker). Returns {name: path}."""
+    """Builds user/linux/*.c as plain static Linux executables (no FlacOS SDK, no OSABI marker). Returns {name: path}."""
     src_dir = USER / "linux"
     if not src_dir.exists():
         return {}
@@ -196,21 +196,21 @@ def link(objs, rustlib):
 
 
 LIMINE_CONF = """\
-# Limine boot configuration for Vivid
+# Limine boot configuration for FlacOS
 timeout: 0
 quiet: yes
 
-/Vivid
+/FlacOS
     protocol: limine
     comment: static kernel
     path: boot():/boot/static.sys
     resolution: 1280x800x32
 """
 
-README = b"""Welcome to Vivid.
+README = b"""Welcome to FlacOS.
 
 This is your home directory (/home/admin) on the system volume.
-Try:   ls -l   cat readme.txt   echo hello > hi.txt   grep -n Vivid readme.txt
+Try:   ls -l   cat readme.txt   echo hello > hi.txt   grep -n FlacOS readme.txt
        tree /   fastfetch   free -h   df -h   lsobj   help
 """
 
@@ -218,13 +218,13 @@ SESSION = "desktop"                # "desktop" starts the GUI, "console" the tex
 
 
 def system_ini():
-    return ("; Vivid system configuration\n[boot]\nkernel=/boot/static.sys\n"
+    return ("; FlacOS system configuration\n[boot]\nkernel=/boot/static.sys\n"
             "console=framebuffer,serial\nsession=%s\n" % SESSION).encode()
 
-HOSTNAME = b"vivid\n"
+HOSTNAME = b"flac\n"
 
 MOTD = b"""
-Welcome to Vivid %s (x86_64)
+Welcome to FlacOS %s (x86_64)
 
  * Commands are Linux-like and the shell is a zsh-style one.
  * Type 'help' for the list, press Tab to complete, Up/Down for history.
@@ -306,17 +306,17 @@ def build_image(kernel, apps, extra=None):
         print("  KEEP %d file(s) from /home/admin" % len(keep_files))
 
     def make(part_sectors):
-        img = mkimage.Fat32Image(part_sectors, label="VIVID")
+        img = mkimage.Fat32Image(part_sectors, label="FLACOS")
         efi = (ROOT / "boot" / "limine" / "BOOTX64.EFI").read_bytes()
         img.add_file("/EFI/BOOT/BOOTX64.EFI", efi)
         img.add_file("/EFI/BOOT/limine.conf", LIMINE_CONF.encode())
         img.add_file("/limine.conf", LIMINE_CONF.encode())
         img.add_file("/boot/static.sys", kernel.read_bytes())
-        img.add_file("/etc/vivid/system.ini", system_ini())
+        img.add_file("/etc/flac/system.ini", system_ini())
         for path, data in (extra or {}).items():
             img.add_file(path, data)
         img.add_file("/etc/ssl/roots.bin", roots_bin())
-        img.add_file("/etc/vivid/users.ini", b"[admin]\nuid=1000\nsalt=\nhash=\nhome=/home/admin\n\n")     # accounts; passwords are added with `passwd`
+        img.add_file("/etc/flac/users.ini", b"[admin]\nuid=1000\nsalt=\nhash=\nhome=/home/admin\n\n")     # accounts; passwords are added with `passwd`
         img.add_file("/etc/passwd", b"admin:x:1000:1000:admin:/home/admin:/bin/zsh\n")
         img.add_file("/usr/share/sounds/chime.wav", chime_wav())
         for name, path in apps.items():
@@ -362,7 +362,7 @@ def make_target():
     target = BUILD / "target.img"
     if not target.exists():
         with open(target, "wb") as f:
-            f.truncate(int(os.environ.get("VIVID_TARGET_MB", "64")) * 1024 * 1024)
+            f.truncate(int(os.environ.get("FLAC_TARGET_MB", "64")) * 1024 * 1024)
         print("created", target.relative_to(ROOT))
 
 
@@ -382,22 +382,22 @@ def qemu_args(headless=False, serial="stdio", extra=None):
         qemu_exe, *accel_args, "-machine", "pc", "-m", "256M", "-cpu", "qemu64,-svm",
         "-drive", "if=pflash,format=raw,readonly=on,file=%s" % code,
         "-drive", "if=pflash,format=raw,file=%s" % vars_dst,
-        "-drive", "file=%s,format=raw,if=ide,index=0" % (BUILD / ("target.img" if os.environ.get("VIVID_MODE") == "installed" else "static.img")),
+        "-drive", "file=%s,format=raw,if=ide,index=0" % (BUILD / ("target.img" if os.environ.get("FLAC_MODE") == "installed" else "static.img")),
         "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
         # QEMU refreshes the display at 30 Hz by default no matter how fast the guest draws: that was the "30 Hz" look
         "-vga", "none", "-device", "virtio-vga,xres=1280,yres=800",
     ]
-    # sound: an AC97 card; VIVID_AUDIO=wav:FILE records to a WAV file (tests), =none silences it, default is the host speakers
-    audio = os.environ.get("VIVID_AUDIO", "dsound" if os.name == "nt" else "none")
+    # sound: an AC97 card; FLAC_AUDIO=wav:FILE records to a WAV file (tests), =none silences it, default is the host speakers
+    audio = os.environ.get("FLAC_AUDIO", "dsound" if os.name == "nt" else "none")
     if audio.startswith("wav:"):
         backend = "wav,id=snd0,path=%s" % audio[4:]
     else:
         backend = "%s,id=snd0" % audio
     args += ["-audiodev", backend, "-device", "AC97,audiodev=snd0"]
-    if os.environ.get("VIVID_MODE") == "install":              # a blank second disk to install onto
+    if os.environ.get("FLAC_MODE") == "install":              # a blank second disk to install onto
         make_target()
         args += ["-drive", "file=%s,format=raw,if=ide,index=1" % (BUILD / "target.img")]
-    args += ["-display", "none", "-no-reboot"] if headless else ["-name", "Vivid OS"]
+    args += ["-display", "none", "-no-reboot"] if headless else ["-name", "FlacOS"]
     if serial:
         args += ["-serial", serial]
     return args + (extra or [])

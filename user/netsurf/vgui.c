@@ -1,4 +1,4 @@
-/* vgui: see vgui.h. Compiled for Linux (musl) with -DVIVID_FROM_LINUX: the Vivid SDK calls reach the kernel as call numbers 1000 + n. */
+/* vgui: see vgui.h. Compiled for Linux (musl) with -DFLAC_FROM_LINUX: the FlacOS SDK calls reach the kernel as call numbers 1000 + n. */
 #include "vgui.h"
 #include "gui.h"
 #include "tls.h"

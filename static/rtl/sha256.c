@@ -1,4 +1,4 @@
-/* Rtl: SHA-256 (FIPS 180-4), used for account passwords ("salt:password" hashes in /etc/vivid/users.ini). */
+/* Rtl: SHA-256 (FIPS 180-4), used for account passwords ("salt:password" hashes in /etc/flac/users.ini). */
 #include "rtl.h"
 
 static const uint32_t K256[64] = {

@@ -1,5 +1,5 @@
 /*
- * 2D drawing for Vivid: canvases, alpha blending, anti-aliased rounded shapes, shadows,
+ * 2D drawing for FlacOS: canvases, alpha blending, anti-aliased rounded shapes, shadows,
  * proportional anti-aliased fonts (Inter, loaded from /usr/share/fonts) and the 8x16 bitmap
  * font (terminal / editor grids). Integer math only: user code never touches the FPU.
  */

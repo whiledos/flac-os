@@ -1,7 +1,7 @@
 /*
  * Users - the accounts of this machine and the signed-in session user.
  *
- * Accounts live in /etc/vivid/users.ini (blocks "[name]" with uid=, salt=, hash=, home=); the hash is the
+ * Accounts live in /etc/flac/users.ini (blocks "[name]" with uid=, salt=, hash=, home=); the hash is the
  * hex SHA-256 of "salt:password", empty for an account without a password. /etc/passwd is generated from the
  * same list for Linux programs. Every user has a home directory (/home/<name>) with its own ~/.config.
  * There is no privilege separation: the file system (FAT) has no owners or permissions, so this separates

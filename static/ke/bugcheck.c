@@ -51,7 +51,7 @@ NORETURN void KeBugCheck(uint32_t code, const char *msg, const TRAPFRAME *tf)
         HalFbClear();
     }
 
-    KePrint("\n:( Vivid has stopped to protect your system (kernel: static).\n\n");
+    KePrint("\n:( FlacOS has stopped to protect your system (kernel: static).\n\n");
     KePrint("*** STOP: 0x%08x (%s)\n", code, CodeName(code));
     if (msg) KePrint("    %s\n", msg);
 

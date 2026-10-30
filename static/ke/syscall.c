@@ -109,12 +109,12 @@ int64_t KiSyscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
     PROCESS *p = ProcCurrent();
     if (!p) return E(ST_INVALID);
     if (p->linux_abi) return LinuxSyscall(p, num, a1, a2, a3, a4, a5, a6);
-    return VividSyscall(p, num, a1, a2, a3, a4, a5, a6);
+    return FlacSyscall(p, num, a1, a2, a3, a4, a5, a6);
 }
 
-/* The Vivid system calls (abi.h). Linux programs reach them as Linux call number 1000 + n, which is how a ported
- * program uses the window system and the network stack through the Vivid SDK (windows, sockets, shared memory). */
-int64_t VividSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
+/* The FlacOS system calls (abi.h). Linux programs reach them as Linux call number 1000 + n, which is how a ported
+ * program uses the window system and the network stack through the FlacOS SDK (windows, sockets, shared memory). */
+int64_t FlacSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)a6;
     char path[VFS_PATH_MAX];

@@ -3,7 +3,7 @@
  *
  * The VFS presents one tree with '/' separators ("/usr/bin"). The system
  * volume is "/"; other volumes appear under "/mnt/<name>". The directory
- * layout itself is Vivid's own (see docs/ARCHITECTURE.md). A file system driver (FSD) is a
+ * layout itself is FlacOS's own (see docs/ARCHITECTURE.md). A file system driver (FSD) is a
  * table of operations over an opaque context; any operation may be NULL.
  * The FAT32 driver is written in Rust - its entry points (fat32_*) have exactly
  * the C ABI declared here, so the table points straight into Rust.

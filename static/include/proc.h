@@ -60,7 +60,7 @@ typedef struct PROCESS {
     char      args[128];
     char      exe[VFS_PATH_MAX];     /* absolute path of the executable */
 
-    /* Linux ABI processes (ELF without the Vivid OSABI marker); see linux.c */
+    /* Linux ABI processes (ELF without the FlacOSABI marker); see linux.c */
     bool      linux_abi;
     void     *lx;                    /* linux.c per-process state: fd table, cwd, stdin buffer */
     uint64_t  user_sp;               /* initial stack pointer (System V layout built by LinuxPrepareStack) */
@@ -69,8 +69,8 @@ typedef struct PROCESS {
     uint8_t   fpu_raw[512 + 16];     /* FXSAVE area (16-byte aligned inside), switched with the thread */
 } PROCESS;
 
-/* Vivid executables carry this in e_ident[EI_OSABI] (set by build.py); everything else is a Linux program. */
-#define ELFOSABI_VIVID 0x56
+/* FlacOS executables carry this in e_ident[EI_OSABI] (set by build.py); everything else is a Linux program. */
+#define ELFOSABI_FLAC 0x56
 
 /* ---- scheduler hooks (sched.c) ---- */
 uint64_t ProcCr3(const PROCESS *p);
@@ -109,7 +109,7 @@ void     ProcInit(void);
 /* ---- syscalls (syscall.c / syscall.S) ---- */
 void     SyscallInit(void);
 int64_t  KiSyscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
-int64_t  VividSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
+int64_t  FlacSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
 void     KiEnterUser(uint64_t entry, uint64_t user_rsp, uint64_t arg);
 void     ProcReap(PROCESS *p);
 

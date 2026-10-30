@@ -1,5 +1,5 @@
 /*
- * Ps: Linux x86-64 compatibility. A program whose ELF header lacks the Vivid OSABI marker (see proc.h) runs
+ * Ps: Linux x86-64 compatibility. A program whose ELF header lacks the FlacOSABI marker (see proc.h) runs
  * with the Linux system call numbers and the System V process start-up layout (argc/argv/envp/auxv on the
  * stack). Only the calls a static C library needs to start and run are implemented; unknown calls return
  * -ENOSYS and are logged once per number so the missing ones are easy to spot.
@@ -892,9 +892,9 @@ static int64_t DoUname(PROCESS *p, uint64_t uva)
     char u[6][65];
     memset(u, 0, sizeof(u));
     strlcpy(u[0], "Linux", 65);
-    strlcpy(u[1], "vivid", 65);
-    strlcpy(u[2], "6.1.0-vivid", 65);
-    strlcpy(u[3], "#1 Vivid " STATIC_VERSION_STR, 65);
+    strlcpy(u[1], "flac", 65);
+    strlcpy(u[2], "6.1.0-flac", 65);
+    strlcpy(u[3], "#1 FlacOS " STATIC_VERSION_STR, 65);
     strlcpy(u[4], "x86_64", 65);
     strlcpy(u[5], "(none)", 65);
     return VmCopyToUser(p, uva, u, sizeof(u)) ? 0 : LERR(L_EFAULT);
@@ -1349,7 +1349,7 @@ int64_t LinuxSyscall(PROCESS *p, uint64_t num, uint64_t a1, uint64_t a2, uint64_
         KeExitThread((int)(a1 & 0xFF));
 
     default: {
-        if (num >= 1000 && num < 1128) return VividSyscall(p, num - 1000, a1, a2, a3, a4, a5, a6);     /* the Vivid SDK from a Linux program */
+        if (num >= 1000 && num < 1128) return FlacSyscall(p, num - 1000, a1, a2, a3, a4, a5, a6);     /* the FlacOS SDK from a Linux program */
         static uint32_t seen[16];                                 /* log each unknown number once */
         if (num < 512) {
             uint32_t bit = 1u << (num & 31);

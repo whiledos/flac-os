@@ -1,7 +1,7 @@
 /*
- * vgui - the Vivid side of the NetSurf port: a window with a toolbar, a page area and a status line, drawing
- * primitives with a clip rectangle, fonts, and the network (sockets and TLS from the Vivid SDK).
- * This header does not include any NetSurf header, and the NetSurf code does not include any Vivid header: the
+ * vgui - the FlacOS side of the NetSurf port: a window with a toolbar, a page area and a status line, drawing
+ * primitives with a clip rectangle, fonts, and the network (sockets and TLS from the FlacOS SDK).
+ * This header does not include any NetSurf header, and the NetSurf code does not include any FlacOS header: the
  * two sets of names (rect, colour, ...) would clash.
  */
 #ifndef VGUI_H
@@ -13,7 +13,7 @@
 enum { V_NONE = 0, V_KEY = 1, V_MOUSE = 2, V_CLOSE = 3, V_RESIZE = 5, V_TOOLBAR = 100 };
 enum { VT_BACK = 1, VT_FORWARD, VT_RELOAD, VT_HOME, VT_GO, VT_TAB_SELECT, VT_TAB_CLOSE, VT_TAB_NEW };   /* V_TOOLBAR events: code = button, VT_GO with url, VT_TAB_* with the tab index in x */
 
-/* special keys, as in the Vivid ABI */
+/* special keys, as in the FlacOS ABI */
 enum { VK_UP = 0x101, VK_DOWN, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_DELETE, VK_PGUP, VK_PGDN };
 
 typedef struct VEV {

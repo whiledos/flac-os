@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the Vivid boot disk: a GPT disk with one FAT32 (EFI System) partition.
+"""Builds the FlacOS boot disk: a GPT disk with one FAT32 (EFI System) partition.
 
 No external tools needed. Usage from build.py:
 

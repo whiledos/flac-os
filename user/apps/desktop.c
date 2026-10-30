@@ -1,5 +1,5 @@
 /*
- * desktop - the Vivid window manager and compositor (pid 1), Fluent-style.
+ * desktop - the FlacOS window manager and compositor (pid 1), Fluent-style.
  *
  * Rounded windows with soft shadows, a centred taskbar with pinned/running apps, a Start menu
  * with search, a quick-settings flyout, resizable/maximisable windows, dark/light themes and
@@ -50,7 +50,7 @@ typedef struct APP { const char *label, *prog; int icon; } APP;
 static const APP Apps[] = {
     { "Terminal", "terminal", ICON_TERMINAL }, { "Files", "files", ICON_FOLDER }, { "Notepad", "notepad", ICON_NOTEPAD }, { "Calculator", "calculator", ICON_CALC },
     { "Browser", "browser", ICON_BROWSER }, { "NetSurf", "netsurf", ICON_BROWSER }, { "System Monitor", "monitor", ICON_CHART },
-    { "Settings", "settings", ICON_GEAR }, { "Install Vivid", "installer", ICON_INSTALL },
+    { "Settings", "settings", ICON_GEAR }, { "Install FlacOS", "installer", ICON_INSTALL },
 };
 #define NAPPS ((int)(sizeof(Apps) / sizeof(Apps[0])))
 
@@ -437,10 +437,10 @@ static void DockRect(int *x, int *y, int *w, int *h)
     *h = DOCK_H;
 }
 
-/* ---- the menu bar: [Start mark] Vivid  Files  Applications  Settings ---- */
+/* ---- the menu bar: [Start mark] FlacOS  Files  Applications  Settings ---- */
 
-static const char *const BarLabels[4] = { "Vivid", "Files", "Applications", "Settings" };
-static int BarX[4], BarW[4], HoverBar = -1, StartMode;      /* StartMode: 0 system menu (Vivid), 1 applications */
+static const char *const BarLabels[4] = { "FlacOS", "Files", "Applications", "Settings" };
+static int BarX[4], BarW[4], HoverBar = -1, StartMode;      /* StartMode: 0 system menu (FlacOS), 1 applications */
 static uint64_t BounceT[ICON_COUNT];
 static int DockZoom[ICON_COUNT];
 static uint64_t DockForce;                                  /* the dock shows itself until this time when an app opens */
@@ -649,7 +649,7 @@ static void DrawTaskbar(CANVAS *v, int ox, int oy)
     gfx_shadow(v, 8 - ox, y + 4, SW - 16, TB_H - 8, 13, 10, 3, 45);
     Frosted(v, ox, oy, 8 - ox, y + 4, SW - 16, TB_H - 8, 13, Th.taskbar, 175);
 
-    /* left: [mark] Vivid  Files  Applications  Settings */
+    /* left: [mark] FlacOS  Files  Applications  Settings */
     BarLayout();
     for (int i = 0; i < 4; i++) {
         bool open = StartOpen && ((i == 0 && StartMode == 0) || (i == 2 && StartMode == 1));

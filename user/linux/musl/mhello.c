@@ -17,7 +17,7 @@ static int cmpint(const void *a, const void *b) { return *(const int *)a - *(con
 
 int main(int argc, char **argv)
 {
-    printf("Hello from musl on Vivid! argc=%d argv[0]=%s\n", argc, argv[0]);
+    printf("Hello from musl on FlacOS! argc=%d argv[0]=%s\n", argc, argv[0]);
     CHECK("printf returns", printf("%d %5.2f %s %c %x\n", 42, 3.14159, "str", 'z', 255) > 0);
 
     char buf[64];

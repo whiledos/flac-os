@@ -1,7 +1,7 @@
 /*
  * Builtin commands - Linux-flavoured: ls, cat, cp, mv, rm, grep, find, uname, free, df, ...
  * Behaviour and option letters follow their GNU counterparts where it makes sense;
- * the file system layout they work on is Vivid's own.
+ * the file system layout they work on is FlacOS's own.
  */
 #include "shell.h"
 #include "users.h"
@@ -1370,7 +1370,7 @@ static int CmdOpen(int argc, char **argv)
 static int CmdHelp(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    Out("Vivid zsh - built-in commands:\n\n");
+    Out("FlacOS zsh - built-in commands:\n\n");
     for (size_t i = 0; i < ShBuiltinCount; i++)
         Out("  %-10s %-22s %s\n", ShBuiltins[i].name, ShBuiltins[i].usage, ShBuiltins[i].help);
     Out("\nTab completes, Up/Down browse history, Ctrl-A/E/U/K/W/L/D edit. Pipes (|), > >> <, && || ;, * ? globs, $VAR, aliases (~/.zshrc).\n");
@@ -1402,7 +1402,7 @@ static int CmdUname(int argc, char **argv)
     if (all || Has(valid, f, 'r')) { Out("%s%s", sp ? " " : "", STATIC_VERSION_STR); sp = true; }
     if (all || Has(valid, f, 'v')) { Out("%s#1 %s", sp ? " " : "", __DATE__); sp = true; }
     if (all || Has(valid, f, 'm')) { Out("%sx86_64", sp ? " " : ""); sp = true; }
-    if (all || Has(valid, f, 'o')) { Out("%sVivid", sp ? " " : ""); }
+    if (all || Has(valid, f, 'o')) { Out("%sFlacOS", sp ? " " : ""); }
     Out("\n");
     return 0;
 }
@@ -1846,7 +1846,7 @@ static int CmdFastfetch(int argc, char **argv)
     int n = 0;
     RtlFormat(line[n++], 96, "\x1b[1;32m%s@%s\x1b[0m", user ? user : "admin", host ? host : "static");
     RtlFormat(line[n++], 96, "-----------------");
-    RtlFormat(line[n++], 96, "\x1b[1;32mOS\x1b[0m: Vivid %s x86_64", STATIC_VERSION_STR);
+    RtlFormat(line[n++], 96, "\x1b[1;32mOS\x1b[0m: FlacOS %s x86_64", STATIC_VERSION_STR);
     RtlFormat(line[n++], 96, "\x1b[1;32mKernel\x1b[0m: static (C + Rust)");
     RtlFormat(line[n++], 96, "\x1b[1;32mUptime\x1b[0m: %s", up);
     RtlFormat(line[n++], 96, "\x1b[1;32mShell\x1b[0m: zsh (static-zsh)");

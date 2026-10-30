@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds NetSurf (third_party/netsurf, see fetch.py) with the Vivid frontend (user/netsurf/) as a static Linux
+"""Builds NetSurf (third_party/netsurf, see fetch.py) with the FlacOS frontend (user/netsurf/) as a static Linux
 executable: zig cc -target x86_64-linux-musl. No make, no perl, no pkg-config: this script knows the source lists.
 
     python tools/netsurf/build.py            build build/netsurf/netsurf
@@ -235,14 +235,14 @@ def build():
                 [*I("libsvgtiny", "include"), *I("libsvgtiny", "src"), *I("libdom", "include"), *I("libwapcaplet", "include"), *I("libparserutils", "include"), *I("libhubbub", "include"), *I("expat", "lib"), "-I" + str(OUT / "gen")])
     print("libraries done: %d objects" % len(objs))
     objs += build_core()
-    objs += build_vivid_side()
+    objs += build_flac_side()
     objs += build_frontend()
     return objs
 
 
 CORE_DEFS = [
     "-std=c99", "-D_POSIX_C_SOURCE=200809L", "-D_XOPEN_SOURCE=700", "-D_BSD_SOURCE", "-D_DEFAULT_SOURCE", "-D_NETBSD_SOURCE",
-    "-DWITH_UTF8PROC", "-DWITH_BMP", "-DWITH_GIF", "-DWITH_PNG", "-DWITH_JPEG", "-DWITH_NS_SVG", "-Dnsvivid",
+    "-DWITH_UTF8PROC", "-DWITH_BMP", "-DWITH_GIF", "-DWITH_PNG", "-DWITH_JPEG", "-DWITH_NS_SVG", "-Dnsflac",
     '-DNETSURF_UA_FORMAT_STRING="Mozilla/5.0 (%s) NetSurf/%d.%d"', '-DNETSURF_HOMEPAGE="about:welcome"',
     "-DNETSURF_LOG_LEVEL=WARNING", '-DNETSURF_BUILTIN_LOG_FILTER="(level:WARNING || cat:jserrors)"',
     '-DNETSURF_BUILTIN_VERBOSE_FILTER="(level:VERBOSE || cat:jserrors)"',
@@ -252,7 +252,7 @@ CORE_DEFS = [
 def core_includes():
     gen = OUT / "gen"
     gen.mkdir(parents=True, exist_ok=True)
-    (gen / "testament.h").write_text('#define USERNAME "vivid"\n#define GECOS "Vivid"\n#define WT_ROOT "/"\n#define WT_HOSTNAME "vivid"\n'
+    (gen / "testament.h").write_text('#define USERNAME "flac"\n#define GECOS "FlacOS"\n#define WT_ROOT "/"\n#define WT_HOSTNAME "flac"\n'
                                      '#define WT_COMPILEDATE __DATE__\n#define WT_BRANCHPATH "release"\n#define WT_NO_GIT 1\n#define WT_REVID "3.11"\n'
                                      '#define WT_MODIFIED 0\n#define WT_MODIFICATIONS { { "", "" } }\n')
     inc = [NS, NS / "include", NS / "frontends", NS / "content" / "handlers", gen, FRONTEND]
@@ -262,7 +262,7 @@ def core_includes():
     inc.append(TP / "libutf8proc" / "include")
     inc.append(TP / "zlib")
     (gen / "curl").mkdir(exist_ok=True)               # fetch.c includes curl.h for one declaration; we have no libcurl
-    (gen / "curl" / "curl.h").write_text("/* stand-in: NetSurf is built without libcurl, the Vivid frontend has its own fetcher */\ntypedef void CURLM;\n")
+    (gen / "curl" / "curl.h").write_text("/* stand-in: NetSurf is built without libcurl, the FlacOS frontend has its own fetcher */\ntypedef void CURLM;\n")
     bind = gen / "dom" / "bindings" / "hubbub"           # libdom installs its binding headers under dom/bindings/
     bind.mkdir(parents=True, exist_ok=True)
     for h in ("parser.h", "errors.h"):
@@ -282,14 +282,14 @@ def build_core():
     return compile_all(jobs)
 
 
-def build_vivid_side():
-    """The Vivid SDK (gfx, gui, theme, ui, tls, x509, img, rtl format) and the vgui layer, for the Linux target."""
-    flags = ["-DVIVID_FROM_LINUX", "-Dutf8_next=vivid_utf8_next", "-Dutf8_encode=vivid_utf8_encode", "-std=gnu11", "-I" + str(ROOT / "user" / "include"), "-I" + str(ROOT / "user" / "lib"),
+def build_flac_side():
+    """The FlacOS SDK (gfx, gui, theme, ui, tls, x509, img, rtl format) and the vgui layer, for the Linux target."""
+    flags = ["-DFLAC_FROM_LINUX", "-Dutf8_next=flac_utf8_next", "-Dutf8_encode=flac_utf8_encode", "-std=gnu11", "-I" + str(ROOT / "user" / "include"), "-I" + str(ROOT / "user" / "lib"),
              "-I" + str(ROOT / "static" / "include"), "-I" + str(FRONTEND)]
     files = [ROOT / "user" / "lib" / n for n in ("gfx.c", "gui.c", "theme.c", "ui.c", "tls.c", "x509.c", "img.c")]
     files += [ROOT / "static" / "rtl" / "format.c", FRONTEND / "vgui.c"]
-    jobs = [(f, OUT / "obj" / "vivid" / (f.name + ".o"), flags) for f in files]
-    print("vivid sdk + vgui:")
+    jobs = [(f, OUT / "obj" / "flac" / (f.name + ".o"), flags) for f in files]
+    print("flac sdk + vgui:")
     return compile_all(jobs)
 
 

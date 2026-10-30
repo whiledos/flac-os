@@ -1,6 +1,6 @@
-# Vivid — архитектура
+# FlacOS — архитектура
 
-Vivid — учебная ОС для x86-64 с ядром `static` (`static.sys`, C + Rust), устроенным по образцу
+FlacOS — учебная ОС для x86-64 с ядром `static` (`static.sys`, C + Rust), устроенным по образцу
 Windows NT: HAL → Kernel → Executive (Ob / Mm / Io) → подсистема. Команды и шелл — Linux/zsh-подобные,
 файловая структура — своя.
 
@@ -42,7 +42,7 @@ OVMF (UEFI) → /EFI/BOOT/BOOTX64.EFI (Limine) → /boot/static.sys (higher half
   usr/bin/desktop           рабочий стол (pid 1)
   usr/share/fonts/          шрифты (*.fnt)
   usr/share/icons/          значки (icons.pak)
-  etc/                      hostname, motd, zshrc, vivid/system.ini
+  etc/                      hostname, motd, zshrc, flac/system.ini
   var/log/
   home/admin/               домашний каталог (~): .zshrc, .config/, Documents/
   tmp/
@@ -73,7 +73,7 @@ OVMF (UEFI) → /EFI/BOOT/BOOTX64.EFI (Limine) → /boot/static.sys (higher half
 * `|` `>` `>>` `<`, списки `;` `&&` `||`; алиасы; `!!`;
 * Tab-дополнение (команды, пути, `$переменные`, с экранированием пробелов),
   история ↑/↓ и в `~/.zsh_history` между перезагрузками, Ctrl-A/E/U/K/W/L/D;
-* стартовые файлы: `/Vivid/Config/zshrc`, `~/.zshrc`.
+* стартовые файлы: `/FlacOS/Config/zshrc`, `~/.zshrc`.
 
 Команды: `ls cd pwd cat echo mkdir rmdir rm cp mv touch stat tree find grep wc head tail sort uniq tee
 seq hexdump xxd cmp clear uname whoami id hostname date uptime free df mount lsblk lsobj dmesg
@@ -106,7 +106,7 @@ Rust-crate `static_fat32` собирается как `staticlib` для `x86_64
   события ввода, сообщения и разделяемая память, статистика, вызов kernel-zsh (для терминала).
 * **ELF** (`ke/elf.c`): статические не-PIE x86-64, один RWX-сегмент по адресу 4 МиБ.
 * **Linux-совместимость** (`ke/linux.c`): программа без метки `e_ident[EI_OSABI] = 0x56` (её `build.py` ставит всем
-  приложениям Vivid) считается Linux-программой. Для неё включены номера системных вызовов Linux x86-64, стек System V
+  приложениям FlacOS) считается Linux-программой. Для неё включены номера системных вызовов Linux x86-64, стек System V
   (`argc/argv/envp/auxv`), `brk`, анонимные `mmap/munmap`, TLS через `arch_prctl` (FS base и состояние FPU/SSE
   переключаются вместе с потоком). Реализован минимум для статической libc; неизвестный вызов даёт `-ENOSYS` и пишется
   в журнал. У процесса своя таблица дескрипторов (64), свой cwd; файлы — `open/openat/read/write/pread/readv/lseek/
@@ -119,12 +119,12 @@ Rust-crate `static_fat32` собирается как `staticlib` для `x86_64
   stdin/stdout — терминал (`TCGETS`, `TIOCGWINSZ`). Не поддержаны: потоки, сигналы, динамический линковщик.
   Тесты: `user/linux/lhello.c`, `lfiles.c`, `lfork.c`, `lpie.c` (`/bin/l*`); настоящая libc (musl) проверяется
   `user/linux/musl/mhello.c` (собирается `zig cc -target x86_64-linux-musl -static`).
-  Системные вызовы Vivid доступны Linux-программам под номерами `1000 + n` (`VividSyscall`).
+  Системные вызовы FlacOS доступны Linux-программам под номерами `1000 + n` (`FlacSyscall`).
 * **NetSurf** (`tools/netsurf/`, `user/netsurf/`): браузер NetSurf 3.11 с полноценным движком HTML5/CSS, собранный как
   один статический Linux-исполняемый файл. `fetch.py` скачивает исходники и библиотеки (libcss, libdom, hubbub, ...)
   в `third_party/` (в репозитории их нет), `build.py` собирает всё через `zig cc` без make/perl/gperf (генерируемые
   таблицы делает сам скрипт) и линкует `build/netsurf/netsurf`; `build.py` образа кладёт его в `/bin`. Фронтенд:
-  `vgui.c` (окно, панель, шрифты, рисование с clip, сокеты и TLS из SDK Vivid; заголовки только Vivid), `ns.c`
+  `vgui.c` (окно, панель, шрифты, рисование с clip, сокеты и TLS из SDK FlacOS; заголовки только FlacOS), `ns.c`
   (таблицы NetSurf: окно, plotters, bitmap, layout, таймеры, главный цикл; заголовки только NetSurf), `ns_fetch.c`
   (fetcher http/https: сокеты ядра, TLS с проверкой сертификатов, chunked, gzip через zlib, редиректы, cookie; по завершении fetch
   надо вызвать `fetch_remove_from_queues`, иначе очередь ядра NetSurf встаёт), `vimg.c` (обработчики PNG и JPEG на
@@ -177,7 +177,7 @@ SHA-256 PRF, extended master secret); сертификаты не проверя
   меню Start с поиском, быстрые настройки (тема, раскладка, 24 часа), часы и дата;
 * тёмная/светлая тема и 8 акцентных цветов, обои Bloom/Gradient/Waves/Solid, генерируемые под акцент;
 * шрифт Inter (SIL OFL), запечённый `tools/genfont2.py` в `user/fonts/*.fnt` и устанавливаемый в
-  `/Vivid/Fonts`; сглаженный текст, латиница и кириллица; векторные иконки (`user/lib/ui.c`);
+  `/FlacOS/Fonts`; сглаженный текст, латиница и кириллица; векторные иконки (`user/lib/ui.c`);
 * графика (`user/lib/gfx.c`): альфа-смешивание, скруглённые фигуры с антиалиасингом, тени — целочисленная
   арифметика, FPU не используется.
 
@@ -189,7 +189,7 @@ SHA-256 PRF, extended master secret); сертификаты не проверя
 Настройки лежат в `~/.config/*.ini` (`desktop.ini`, `terminal.ini`, `files.ini`, `notepad.ini`, …);
 после изменения Settings шлёт `M_RELOAD`, композитор перечитывает тему и рассылает окнам `M_THEME`.
 
-Сессия выбирается в `/Vivid/Config/system.ini` (`session=desktop|console`).
+Сессия выбирается в `/FlacOS/Config/system.ini` (`session=desktop|console`).
 
 ## Что дальше
 
@@ -202,7 +202,7 @@ SHA-256 PRF, extended master secret); сертификаты не проверя
 
 ## Пользователи
 
-Учётные записи — `/etc/vivid/users.ini` (блоки `[имя]` с `uid`, `salt`, `hash`, `home`; хэш — SHA-256 от `соль:пароль`, пустой — без пароля);
+Учётные записи — `/etc/flac/users.ini` (блоки `[имя]` с `uid`, `salt`, `hash`, `home`; хэш — SHA-256 от `соль:пароль`, пустой — без пароля);
 из него же генерируется `/etc/passwd` для Linux-программ. Код: `static/subsys/users.c`. У каждого пользователя свой каталог
 `/home/<имя>` и свой `~/.config` (тема, настройки приложений): программы узнают текущего пользователя системным вызовом `SYS_USER_INFO`,
 рабочий стол проверяет пароль через `SYS_USER_CHECK` (хэши в пользовательское пространство не выдаются). Экран блокировки — это и экран
@@ -213,4 +213,4 @@ SHA-256 PRF, extended master secret); сертификаты не проверя
 
 ## Установка и вход
 
-Приложение installer (Applications → Install Vivid) разбивает выбранный диск (GPT + раздел ESP), форматирует FAT32, монтирует новый том (SYS_DISK_RESCAN: разделы появляются как /mnt/hd<N+8>p1), копирует систему по файлам и создаёт учётную запись (/etc/vivid/users.ini: имя в нижнем регистре, соль, SHA-256 пароля; /etc/passwd) с домашним каталогом /home/<имя> и язык. Запись на системный диск ядро запрещает. Рабочий стол при наличии пароля показывает экран блокировки (меню Vivid → Lock Screen). Диск работает через bus-master DMA контроллера PIIX (PIO — запасной путь). При старте виден сплэш; при панике и в консольной сессии HalVgpuRelease возвращает экран прошивочному фреймбуферу.
+Приложение installer (Applications → Install FlacOS) разбивает выбранный диск (GPT + раздел ESP), форматирует FAT32, монтирует новый том (SYS_DISK_RESCAN: разделы появляются как /mnt/hd<N+8>p1), копирует систему по файлам и создаёт учётную запись (/etc/flac/users.ini: имя в нижнем регистре, соль, SHA-256 пароля; /etc/passwd) с домашним каталогом /home/<имя> и язык. Запись на системный диск ядро запрещает. Рабочий стол при наличии пароля показывает экран блокировки (меню FlacOS → Lock Screen). Диск работает через bus-master DMA контроллера PIIX (PIO — запасной путь). При старте виден сплэш; при панике и в консольной сессии HalVgpuRelease возвращает экран прошивочному фреймбуферу.

@@ -1,4 +1,4 @@
-/* browser - a small web browser for Vivid: address bar, history, HTTP/1.1 and HTTPS (redirects, chunked bodies),
+/* browser - a small web browser for FlacOS: address bar, history, HTTP/1.1 and HTTPS (redirects, chunked bodies),
  * a renderer for a useful subset of HTML, a CSS subset (css.h: colours, fonts, alignment, indents, backgrounds,
  * display:none) and PNG / JPEG / GIF images (img.c). No scripts. Style sheets and images are fetched after the
  * page itself, one at a time, and the page is laid out again as they arrive. */
@@ -885,9 +885,9 @@ static void SetTitle(void)
 }
 
 static const char *HomeHtml =
-    "<html><head><title>Vivid Browser</title></head><body>"
-    "<h1>Welcome to Vivid</h1>"
-    "<p>This is the Vivid web browser. It speaks HTTP and HTTPS (TLS 1.2, X25519 + AES-GCM) over the e1000 "
+    "<html><head><title>FlacOS Browser</title></head><body>"
+    "<h1>Welcome to FlacOS</h1>"
+    "<p>This is the FlacOS web browser. It speaks HTTP and HTTPS (TLS 1.2, X25519 + AES-GCM) over the e1000 "
     "network stack of the <b>static</b> kernel and renders a useful subset of HTML: headings, paragraphs, "
     "lists, links, preformatted text, a CSS subset (colours, fonts, alignment, backgrounds) and PNG, JPEG "
     "and GIF pictures. There is no JavaScript. HTTPS server certificates are checked against the Mozilla root "
@@ -1264,7 +1264,7 @@ static void BeginFetch(const char *url)
     const char *accept = page ? "text/html,text/plain;q=0.9,*/*;q=0.5" : JobKind == JOB_CSS ? "text/css,*/*;q=0.1" : "image/png,image/jpeg,image/gif,image/*;q=0.5,*/*;q=0.1";
     char req[MAX_URL + 500];
     int n = RtlFormat(req, sizeof(req),
-                      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (Vivid) VividBrowser/0.2\r\n"
+                      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (FlacOS) FlacBrowser/0.2\r\n"
                       "Accept: %s\r\nAccept-Encoding: identity\r\n"
                       "Accept-Language: en\r\nConnection: close\r\n\r\n", u.path, u.host, accept);
     if ((Tls ? tls_send(Tls, req, (size_t)n) : u_send(Sock, req, (size_t)n)) < 0) { FetchFail("Connection lost", "The request could not be sent.", url); return; }

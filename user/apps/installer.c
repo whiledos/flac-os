@@ -1,4 +1,4 @@
-/* installer - installs Vivid on another disk of the computer.
+/* installer - installs FlacOS on another disk of the computer.
  *
  * It partitions the disk (GPT with one EFI system partition), formats the partition as FAT32, mounts it, copies
  * the running system file by file (boot loader, kernel, programs, settings) and finally creates the user account
@@ -22,7 +22,7 @@ static int Step = S_WELCOME;
 static DISKENT Disks[8];
 static int NDisks, Sel = -1, SysDisk = -1, Hover = -1;
 static int Lang;                                    /* 0 English, 1 Russian keyboard layout */
-static char User[24] = "admin", Pass[32], Host[28] = "vivid";
+static char User[24] = "admin", Pass[32], Host[28] = "flac";
 static int Focus;                                   /* account field with the caret */
 static uint32_t Prev;
 static int Phase;                                   /* 0 partition+format, 1 list files, 2 copy files, 3 configure */
@@ -87,7 +87,7 @@ static bool FormatDisk(int disk, uint64_t total)
     static const uint8_t esp[16] = { 0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B };
     memcpy(e, esp, 16); memcpy(e + 16, guid_part, 16);
     Put64(e + 32, part_start); Put64(e + 40, part_start + part_sectors - 1);
-    static const char nm[] = "VIVID";
+    static const char nm[] = "FLACOS";
     for (int i = 0; nm[i]; i++) e[56 + 2 * i] = (uint8_t)nm[i];
     static uint8_t entries[128 * 128];
     memset(entries, 0, sizeof(entries));
@@ -123,12 +123,12 @@ static bool FormatDisk(int disk, uint64_t total)
     }
     uint8_t boot[512];
     memset(boot, 0, sizeof(boot));
-    boot[0] = 0xEB; boot[1] = 0x58; boot[2] = 0x90; memcpy(boot + 3, "VIVIDFS ", 8);
+    boot[0] = 0xEB; boot[1] = 0x58; boot[2] = 0x90; memcpy(boot + 3, "FLACOSFS", 8);
     Put16(boot + 11, 512); boot[13] = (uint8_t)spc; Put16(boot + 14, reserved); boot[16] = 2; boot[21] = 0xF8;
     Put16(boot + 24, 63); Put16(boot + 26, 255); Put32(boot + 28, (uint32_t)part_start); Put32(boot + 32, (uint32_t)part_sectors);
     Put32(boot + 36, fat); Put32(boot + 44, 2); Put16(boot + 48, 1); Put16(boot + 50, 6);
     boot[64] = 0x80; boot[66] = 0x29; Put32(boot + 67, Crc32(guid_disk, 16));
-    memcpy(boot + 71, "VIVID      ", 11); memcpy(boot + 82, "FAT32   ", 8);
+    memcpy(boot + 71, "FLACOS     ", 11); memcpy(boot + 82, "FAT32   ", 8);
     boot[510] = 0x55; boot[511] = 0xAA;
     uint8_t fsi[512];
     memset(fsi, 0, sizeof(fsi));
@@ -254,7 +254,7 @@ static void Work(void)
         u_entropy(sb, 8); Hex(sb, 8, salt);
         RtlFormat(tmp, sizeof(tmp), "%s:%s", salt, Pass);
         tls_sha256(tmp, strlen(tmp), h); Hex(h, 32, hex);
-        /* the account: a lower-case login name, /etc/vivid/users.ini (and the legacy user.ini, /etc/passwd) and its home */
+        /* the account: a lower-case login name, /etc/flac/users.ini (and the legacy user.ini, /etc/passwd) and its home */
         char acct[24];
         int an = 0;
         for (const char *q = User; *q && an < 23; q++) {
@@ -263,10 +263,10 @@ static void Work(void)
         }
         if (!an) { strlcpy(acct, "admin", sizeof(acct)); an = 5; }
         acct[an] = 0;
-        RtlFormat(path, sizeof(path), "%s/etc/vivid/users.ini", Mount);
+        RtlFormat(path, sizeof(path), "%s/etc/flac/users.ini", Mount);
         RtlFormat(text, sizeof(text), "[%s]\nuid=1000\nsalt=%s\nhash=%s\nhome=/home/%s\n\n", acct, Pass[0] ? salt : "", Pass[0] ? hex : "", acct);
         WriteFile(path, text);
-        RtlFormat(path, sizeof(path), "%s/etc/vivid/user.ini", Mount);
+        RtlFormat(path, sizeof(path), "%s/etc/flac/user.ini", Mount);
         RtlFormat(text, sizeof(text), "name=%s\nsalt=%s\nhash=%s\n", acct, Pass[0] ? salt : "", Pass[0] ? hex : "");
         WriteFile(path, text);
         RtlFormat(path, sizeof(path), "%s/etc/passwd", Mount);
@@ -278,12 +278,12 @@ static void Work(void)
         RtlFormat(path, sizeof(path), "%s/home/%s/.zshrc", Mount, acct);
         WriteFile(path, "# ~/.zshrc - personal zsh startup (alias, export, PROMPT=...)\n");
         RtlFormat(path, sizeof(path), "%s/home/%s/readme.txt", Mount, acct);
-        RtlFormat(text, sizeof(text), "Welcome to Vivid, %s.\n\nThis is your home directory (/home/%s).\nYour settings are in .config.\n", acct, acct);
+        RtlFormat(text, sizeof(text), "Welcome to FlacOS, %s.\n\nThis is your home directory (/home/%s).\nYour settings are in .config.\n", acct, acct);
         WriteFile(path, text);
         RtlFormat(path, sizeof(path), "%s/home/%s/.config/desktop.ini", Mount, acct);
         SetIni(path, "layout_ru", Lang ? "1" : "0");
-        RtlFormat(path, sizeof(path), "%s/etc/vivid/installed", Mount);
-        WriteFile(path, "installed by the Vivid installer\n");
+        RtlFormat(path, sizeof(path), "%s/etc/flac/installed", Mount);
+        WriteFile(path, "installed by the FlacOS installer\n");
         Configured = true;
         Step = S_DONE;
     }
@@ -356,8 +356,8 @@ static void Draw(void)
     gfx_fill(c, 0, 0, Win->w, Win->h, Th.surface);
 
     gfx_fill_t(c, 0, 0, SIDE_W, Win->h, Th.dark ? 0x2A2A2E : 0xB6B6BB, Th.dark ? 70 : 85);
-    ui_vivid_mark(c, 36, 44, 30, Th.accent);
-    gfx_text_f(c, gfx_font(FONT_UI_B), 60, 34, "Vivid", Th.text, 255);
+    ui_flac_mark(c, 36, 44, 30, Th.accent);
+    gfx_text_f(c, gfx_font(FONT_UI_B), 60, 34, "FlacOS", Th.text, 255);
     int cur = Step <= S_ACCOUNT ? Step : Step == S_READY || Step == S_INSTALL ? 4 : 5;
     for (int i = 0; i < 6; i++) {
         int y = 92 + i * 34;
@@ -372,7 +372,7 @@ static void Draw(void)
     int bx = Win->w - 36 - 130, by = Win->h - 60;
     switch (Step) {
     case S_WELCOME:
-        Title("Install Vivid", "Set up the system on another disk of this computer.");
+        Title("Install FlacOS", "Set up the system on another disk of this computer.");
         Para(112, "The installer partitions the disk you choose, formats it, copies the system to it and creates your account. Everything on that disk is erased.", Th.text);
         Para(200, "You can keep using the live system; the installed copy starts on its own when the computer boots from that disk.", Th.text2);
         Button(bx, by, 130, "Continue", true, 1);
@@ -437,7 +437,7 @@ static void Draw(void)
     }
     case S_INSTALL: {
         static const char *const what[4] = { "Preparing the disk...", "Reading the system...", "Copying files...", "Creating your account..." };
-        Title("Installing Vivid", what[Phase]);
+        Title("Installing FlacOS", what[Phase]);
         int pct = Phase == 0 ? 2 : Phase == 1 ? 4 : Phase == 2 ? (int)(5 + BytesDone * 90 / (BytesTotal ? BytesTotal : 1)) : 97;
         if (pct > 97) pct = 97;
         gfx_round_fill(c, CX(), 130, CW(), 10, 5, Th.hover, 255);
@@ -452,7 +452,7 @@ static void Draw(void)
         break;
     }
     case S_DONE:
-        Title("Vivid is installed", "The system is ready.");
+        Title("FlacOS is installed", "The system is ready.");
         Para(112, Configured ? "Your account was created and the new system is ready to start." : "The system was copied; some settings could not be applied.", Th.text);
         Para(176, "Shut down, then start the computer from the new disk (run.bat installed).", Th.text2);
         Button(bx - 140, by, 130, "Close", false, 0);
@@ -522,7 +522,7 @@ static void TypeInto(int code)
 int main(const char *args)
 {
     (void)args;
-    Win = gui_create(760, 500, "Install Vivid");
+    Win = gui_create(760, 500, "Install FlacOS");
     if (!Win) return 1;
     gui_set_icon(Win, ICON_INSTALL);
     gui_set_translucent(Win);

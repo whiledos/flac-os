@@ -1,4 +1,4 @@
-/* Ps: ELF64 loader for static, non-PIE x86-64 executables (Vivid programs and, by OSABI, Linux programs). */
+/* Ps: ELF64 loader for static, non-PIE x86-64 executables (FlacOS programs and, by OSABI, Linux programs). */
 #include "proc.h"
 #include "ke.h"
 #include "mm.h"
@@ -52,7 +52,7 @@ STATUS ElfLoad(PROCESS *p, const char *path)
     for (int i = 0; i < eh->phnum; i++)
         if (((ELF_PHDR *)(img + eh->phoff) + i)->type == PT_INTERP) goto out;
 
-    p->linux_abi = eh->ident[7] != ELFOSABI_VIVID;
+    p->linux_abi = eh->ident[7] != ELFOSABI_FLAC;
     p->phnum = eh->phnum;
     p->phent = eh->phentsize;
     p->phdr_va = 0;
