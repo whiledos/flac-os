@@ -16,11 +16,13 @@ def layer():
 
 
 def round_line(d, pts, width, fill):
-    """A polyline with round caps and joins."""
-    d.line(pts, fill=fill, width=width, joint="curve")
+    """A polyline with round caps and joins: a circle is stamped every 2 px along it."""
     r = width / 2
-    for x, y in (pts[0], pts[-1]):
-        d.ellipse([x - r, y - r, x + r, y + r], fill=fill)
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        n = max(1, int(math.hypot(x1 - x0, y1 - y0) / 2))
+        for k in range(n + 1):
+            x, y = x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n
+            d.ellipse([x - r, y - r, x + r, y + r], fill=fill)
 
 
 def rr(d, box, r, fill):
@@ -30,10 +32,9 @@ def rr(d, box, r, fill):
 # ---- glyphs ------------------------------------------------------------------------------------------------------------
 
 def g_folder(d):
-    rr(d, [190, 280, 520, 440], 46, (255, 255, 255, 140))             # the tab of the back sheet
-    rr(d, [190, 350, 834, 780], 64, (255, 255, 255, 140))             # the back sheet
-    rr(d, [160, 440, 864, 810], 64, WHITE)                            # the front sheet
-    rr(d, [160, 440, 864, 486], 40, (255, 255, 255, 255))
+    rr(d, [186, 252, 520, 420], 48, (255, 255, 255, 150))             # the tab of the back sheet
+    rr(d, [186, 330, 838, 760], 62, (255, 255, 255, 150))             # the back sheet
+    rr(d, [150, 420, 874, 780], 62, WHITE)                            # the front sheet
 
 
 def g_terminal(d):
@@ -67,10 +68,10 @@ def g_globe(d):
 
 
 def g_wave(d):
-    for k, alpha in enumerate((255, 215, 170)):
+    for k, col in enumerate(((255, 255, 255), (216, 240, 250), (178, 224, 242))):
         y0 = 520 + k * 125
         pts = [(x, y0 + 48 * math.sin((x - 230) / 564 * 2 * math.pi * 1.5 + k * 0.9)) for x in range(230, 795, 8)]
-        round_line(d, pts, 56, (255, 255, 255, alpha))
+        round_line(d, pts, 56, col + (255,))
     d.ellipse([610, 240, 760, 390], fill=(255, 224, 120, 255))
 
 
@@ -86,29 +87,31 @@ def g_chart(d):
 
 
 def g_sliders(d):
-    for y, knob in ((330, 430), (512, 640), (694, 360)):
-        rr(d, [240, y - 20, 784, y + 20], 20, (255, 255, 255, 110))
-        rr(d, [240, y - 20, knob, y + 20], 20, WHITE)
+    for y, knob in ((330, 440), (512, 620), (694, 380)):
+        rr(d, [250, y - 20, 774, y + 20], 20, (255, 255, 255, 110))
+        rr(d, [250, y - 20, knob, y + 20], 20, WHITE)
         d.ellipse([knob - 70, y - 70, knob + 70, y + 70], fill=WHITE)
         d.ellipse([knob - 32, y - 32, knob + 32, y + 32], fill=(105, 116, 136, 255))
 
 
 def g_install(d):
-    rr(d, [472, 210, 552, 560], 40, WHITE)
-    d.polygon([(512, 690), (330, 500), (694, 500)], fill=WHITE)
-    d.ellipse([306, 476, 366, 536], fill=WHITE)
-    d.ellipse([658, 476, 718, 536], fill=WHITE)
-    round_line(d, [(262, 640), (262, 790), (762, 790), (762, 640)], 60, WHITE)
+    round_line(d, [(512, 236), (512, 560)], 80, WHITE)
+    head = [(352, 510), (672, 510), (512, 668)]
+    d.polygon(head, fill=WHITE)
+    round_line(d, head + [head[0]], 44, WHITE)
+    round_line(d, [(268, 650), (268, 782), (756, 782), (756, 650)], 60, WHITE)
 
 
 def g_clock(d):
     d.ellipse([212, 212, 812, 812], fill=WHITE)
-    for a in range(0, 360, 90):
-        x, y = 512 + 232 * math.sin(math.radians(a)), 512 - 232 * math.cos(math.radians(a))
-        d.ellipse([x - 20, y - 20, x + 20, y + 20], fill=(240, 120, 120, 255))
-    round_line(d, [(512, 512), (512, 332)], 46, (220, 56, 78, 255))
-    round_line(d, [(512, 512), (650, 574)], 46, (220, 56, 78, 255))
-    d.ellipse([480, 480, 544, 544], fill=(220, 56, 78, 255))
+    for a in range(0, 360, 30):
+        big = a % 90 == 0
+        r0, r1 = (236, 272) if big else (254, 272)
+        x0, y0 = 512 + r0 * math.sin(math.radians(a)), 512 - r0 * math.cos(math.radians(a))
+        x1, y1 = 512 + r1 * math.sin(math.radians(a)), 512 - r1 * math.cos(math.radians(a))
+        round_line(d, [(x0, y0), (x1, y1)], 22 if big else 14, (238, 132, 138, 255))
+    round_line(d, [(512, 352), (512, 512), (638, 572)], 44, (220, 56, 78, 255))
+    d.ellipse([486, 486, 538, 538], fill=(220, 56, 78, 255))
 
 
 def g_file(d):
