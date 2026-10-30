@@ -180,7 +180,7 @@ static bool Connect(struct vfetch *f)
             !strncasecmp(f->headers[i], "Accept-Encoding:", 16)) continue;
         n += snprintf(req + n, cap - n, "%s\r\n", f->headers[i]);
     }
-    if (cookie && cookie[0]) n += snprintf(req + n, cap - n, "%s", cookie);        /* urldb returns a whole "Cookie: ..." line */
+    if (cookie && cookie[0]) n += snprintf(req + n, cap - n, "Cookie: %s\r\n", cookie);       /* urldb returns only "a=b; c=d" */
     if (f->post) n += snprintf(req + n, cap - n, "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %zu\r\n\r\n%s", strlen(f->post), f->post);
     else n += snprintf(req + n, cap - n, "\r\n");
     free(path); free(cookie);
