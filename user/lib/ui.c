@@ -45,7 +45,7 @@ static const char *const IconNames[ICON_COUNT] = {
     [ICON_LIST] = "g.list", [ICON_GRID] = "g.grid", [ICON_RENAME] = "g.rename", [ICON_HOME] = "g.home", [ICON_SAVE] = "g.save",
     [ICON_ARROW_L] = "g.left", [ICON_ARROW_R] = "g.right", [ICON_LOCK] = "g.lock", [ICON_RELOAD] = "g.reload", [ICON_STAR] = "g.star",
     [ICON_G_CLOCK] = "g.clock", [ICON_G_APPS] = "g.notepad", [ICON_G_FOLDER] = "g.folder", [ICON_G_FILE] = "g.file",
-    [ICON_G_GEAR] = "g.settings", [ICON_G_CHART] = "g.chart", [ICON_G_GLOBE] = "g.globe", [ICON_INSTALL] = "app.desktop", [ICON_CALC] = "app.calc",
+    [ICON_G_GEAR] = "g.settings", [ICON_G_CHART] = "g.chart", [ICON_G_GLOBE] = "g.globe", [ICON_INSTALL] = "app.desktop", [ICON_CALC] = "app.calc", [ICON_NETSURF] = "app.netsurf",
 };
 
 static bool PakDraw(CANVAS *c, const char *name, int cx, int cy, int size, uint32_t col)

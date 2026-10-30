@@ -79,7 +79,7 @@ python tools/dtest.py ...                тест рабочего стола: �
 
 ## Лицензии сторонних ресурсов
 
-Fluent UI System Icons и Fluent Emoji (MIT), Inter и JetBrains Mono (SIL OFL), MacTahoe иконки и курсоры, WhiteSur, Papirus (GPL-3.0),
+Fluent UI System Icons и Fluent Emoji (MIT), Inter и JetBrains Mono (SIL OFL), курсоры MacTahoe (GPL-3.0); иконки приложений нарисованы самим проектом (`tools/flac_icons.py`),
 Limine (BSD-2). Файлы лицензий лежат рядом с исходниками в `tools/icons_src/`, `boot/limine/`.
 
 ## Планы

@@ -84,5 +84,4 @@ go through the FlacOS decoders (`user/lib/img.c`, `user/netsurf/vimg.c`).
 
 ## Licenses of third-party assets
 
-Fluent UI System Icons and Fluent Emoji (MIT), Inter and JetBrains Mono (SIL OFL), MacTahoe icons and cursors, WhiteSur,
-Papirus (GPL-3.0), Limine (BSD-2), Mozilla root certificates (MPL-2.0, via certifi). License files are next to the sources in `tools/icons_src/` and `boot/limine/`.
+Fluent UI System Icons and Fluent Emoji (MIT), Inter and JetBrains Mono (SIL OFL), MacTahoe cursors (GPL-3.0), Limine (BSD-2), Mozilla root certificates (MPL-2.0, via certifi). License files are next to the sources in `tools/icons_src/` and `boot/limine/`.

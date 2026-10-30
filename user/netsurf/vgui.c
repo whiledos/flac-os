@@ -45,7 +45,7 @@ int vgui_open(int w, int h, const char *title)
 {
     Win = gui_create(w, h, title);
     if (!Win) return -1;
-    gui_set_icon(Win, ICON_BROWSER);
+    gui_set_icon(Win, ICON_NETSURF);
     gui_set_min_size(Win, 420, 260);
     ClipX0 = ClipY0 = 0;
     ClipX1 = vgui_page_w(); ClipY1 = vgui_page_h();
