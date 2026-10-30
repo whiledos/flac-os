@@ -546,9 +546,8 @@ static void Frosted(CANVAS *v, int ox, int oy, int x, int y, int w, int h, int r
         int cy2 = j < r ? r - j : (j >= h - r ? j - (h - r - 1) : 0);
         int sy = py + oy;
         sy = sy < 0 ? 0 : sy >= SH ? SH - 1 : sy;
-        for (int i = 0; i < w; i++) {
+        for (int i = imax(0, -x); i < w && x + i < v->w; i++) {                  /* only the columns that are on the canvas */
             int px = x + i;
-            if (px < 0 || px >= v->w) continue;
             int cx2 = i < r ? r - i : (i >= w - r ? i - (w - r - 1) : 0);
             if (cx2 && cy2 && cx2 * cx2 + cy2 * cy2 > r * r) continue;
             int sx = px + ox;
@@ -630,6 +629,7 @@ static void DrawDesktopIcons(CANVAS *v, int ox, int oy)
     if (!Th.desktop_icons) { DrawMarquee(v, ox, oy); return; }
     for (int i = 0; i < NAPPS; i++) {
         int x = 12 - ox, y = ICON_Y0 + i * 92 - oy;
+        if (x + 80 <= 0 || x >= v->w || y + 90 <= 0 || y >= v->h) continue;
         if ((SelMask >> i) & 1) {
             gfx_round_fill(v, x, y, 76, 84, 6, Th.accent, 90);
             gfx_round_outline(v, x, y, 76, 84, 6, Th.accent, 160);
@@ -646,6 +646,7 @@ static void DrawDesktopIcons(CANVAS *v, int ox, int oy)
 
 static void DrawTaskbar(CANVAS *v, int ox, int oy)
 {
+    if (oy >= TB_H + 16) return;                                        /* the repainted rectangle lies below the bar and its shadow */
     int y = -oy;
     FONT *f = gfx_font(FONT_UI), *fb = gfx_font(FONT_UI_B), *fs = gfx_font(FONT_UI_S);
     gfx_shadow(v, 8 - ox, y + 4, SW - 16, TB_H - 8, 13, 10, 3, 45);
@@ -664,20 +665,30 @@ static void DrawTaskbar(CANVAS *v, int ox, int oy)
         /* smooth round-capped strokes: 4x4 supersampled distance test against each segment (x0 y0 x1 y1, in 1/4 px) */
         static const int L[3][4] = { { -36, 0, 0, -36 }, { -28, 28, 28, -28 }, { 0, 36, 36, 0 } };
         const int HW = 5, R = 12;                               /* half stroke width in 1/4 px, half size of the box in px */
+        static uint8_t Cover[2 * 12][2 * 12];                   /* hit counts 0..16, filled on the first use */
+        static bool CoverDone;
+        if (!CoverDone) {
+            CoverDone = true;
+            for (int py = -R; py < R; py++)
+                for (int px = -R; px < R; px++) {
+                    int hit = 0;
+                    for (int sy = 0; sy < 4; sy++)
+                        for (int sx = 0; sx < 4; sx++) {
+                            int X = px * 4 + sx, Y = py * 4 + sy;
+                            for (int i = 0; i < 3; i++) {
+                                int ax = L[i][0], ay = L[i][1], bx = L[i][2] - ax, by = L[i][3] - ay;
+                                int t = (X - ax) * bx + (Y - ay) * by, len2 = bx * bx + by * by;
+                                if (t < 0) t = 0; else if (t > len2) t = len2;
+                                int qx = ax + bx * t / len2 - X, qy = ay + by * t / len2 - Y;
+                                if (qx * qx + qy * qy <= HW * HW) { hit++; break; }
+                            }
+                        }
+                    Cover[py + R][px + R] = (uint8_t)hit;
+                }
+        }
         for (int py = -R; py < R; py++)
             for (int px = -R; px < R; px++) {
-                int hit = 0;
-                for (int sy = 0; sy < 4; sy++)
-                    for (int sx = 0; sx < 4; sx++) {
-                        int X = px * 4 + sx, Y = py * 4 + sy;
-                        for (int i = 0; i < 3; i++) {
-                            int ax = L[i][0], ay = L[i][1], bx = L[i][2] - ax, by = L[i][3] - ay;
-                            int t = (X - ax) * bx + (Y - ay) * by, len2 = bx * bx + by * by;
-                            if (t < 0) t = 0; else if (t > len2) t = len2;
-                            int qx = ax + bx * t / len2 - X, qy = ay + by * t / len2 - Y;
-                            if (qx * qx + qy * qy <= HW * HW) { hit++; break; }
-                        }
-                    }
+                int hit = Cover[py + R][px + R];
                 if (!hit) continue;
                 int dx = cx + px, dy = cy + py;
                 if (dx < 0 || dy < 0 || dx >= v->w || dy >= v->h) continue;
@@ -709,6 +720,7 @@ static void DrawDock(CANVAS *v, int ox, int oy)
     if (DockP <= 0) return;
     int dx, dy, dw, dh;
     DockRect(&dx, &dy, &dw, &dh);
+    if (ox + v->w <= dx - 40 || ox >= dx + dw + 40 || oy + v->h <= 0 || oy >= dy + dh + 50) return;     /* outside the dock and its shadow */
     int off = -(256 - DockP) * (DOCK_H + TB_H + 16) / 256;                  /* slides down out of the bar */
     int x = dx - ox, y = dy + off - oy;
     int al = DockP * 255 / 256;
@@ -1306,15 +1318,17 @@ static bool AnimTick(void)
         if (!w->used || !w->fx_dur) continue;
         DamageWin(w);
         if (w->fx_s0 > 256) Damage(0, TB_H, SW, SH - TB_H);         /* restoring from a larger frame */
-        DamageTaskbar();
         if ((int64_t)(Now - w->fx_t0) >= w->fx_dur) w->fx_dur = 0; else any = true;
     }
     for (int i = 0; i < 8; i++) {
         GHOST *g = &Ghosts[i];
         if (!g->used) continue;
-        if (g->an.s1 > 256) Damage(0, TB_H, SW, SH - TB_H);        /* stretching towards a larger frame */
-        else Damage(g->x - 30, g->y - 30, g->w + 60, g->h + 70);
-        Damage(0, 0, SW, TB_H + DOCK_H + 16);
+        {
+            int sw = imax(256, g->an.s1) * g->w / 256, sh = imax(256, g->an.s1) * g->h / 256;        /* the biggest the ghost gets */
+            int ex = g->x + g->w / 2 + g->an.dx1 - sw / 2, ey = g->y + g->h / 2 + g->an.dy1 - sh / 2;
+            int x0 = imin(g->x, ex) - 30, y0 = imin(g->y, ey) - 30, x1 = imax(g->x + g->w, ex + sw) + 30, y1 = imax(g->y + g->h, ey + sh) + 40;
+            Damage(x0, y0, x1 - x0, y1 - y0);
+        }
         if ((int64_t)(Now - g->an.t0) >= g->an.dur) { free(g->px); g->used = false; } else any = true;
     }
     if ((StartOpen || StartFade) && StartAnim.dur) {
@@ -1894,7 +1908,7 @@ int main(const char *args)
         ABI_INPUT in;
         Now = u_ticks();
         int wait = 250;                  /* idle: input and messages wake us; this only drives the clock check */
-        if (animating) { int64_t left = 12 - (int64_t)(Now - last_frame); wait = left < 1 ? 1 : (int)left; }   /* ~80 fps cap */
+        if (animating) { int64_t left = 16 - (int64_t)(Now - last_frame); wait = left < 1 ? 1 : (int)left; }   /* 60 fps, counted from the start of the last frame */
         int got = u_input(&in, (uint32_t)wait);
         Now = u_ticks();                 /* we may have slept up to 250 ms: animations must start from the real time */
         if (got == 1) {
@@ -1924,9 +1938,9 @@ int main(const char *args)
         if (Dirty) {
             uint64_t t0 = u_ticks();
             Flush();
-            last_frame = u_ticks();
+            last_frame = t0;
             frames++;
-            flush_ms += last_frame - t0;
+            flush_ms += u_ticks() - t0;
         }
 #if WM_STATS
         if (Now - stats_t >= 3000) {

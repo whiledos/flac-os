@@ -134,9 +134,11 @@ void gfx_round_outline(CANVAS *c, int x, int y, int w, int h, int r, uint32_t co
     if (w < 3 || h < 3) return;
     r = imin(r, imin(w, h) / 2);
     int ri = imax(r - 1, 0);
+    int i_lo = imax(0, -x), i_hi = imin(w, c->w - x);                 /* only the columns that are on the canvas */
     for (int j = 0; j < h; j++) {
+        if (y + j < 0 || y + j >= c->h) continue;
         bool edge_row = j == 0 || j == h - 1 || j < r || j >= h - r;
-        for (int i = 0; i < w; i++) {
+        for (int i = i_lo; i < i_hi; i++) {
             bool edge_col = i == 0 || i == w - 1 || i < r || i >= w - r;
             if (!edge_row && !edge_col) { i = w - r - 1 >= i ? w - r - 1 : i; continue; }
             int outer = RRCov(i, j, w, h, r), inner = RRCov(i - 1, j - 1, w - 2, h - 2, ri);
