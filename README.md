@@ -12,7 +12,7 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
 - **Apps:** terminal, files, settings, notepad, calculator, browser (HTTP/HTTPS, CSS subset, PNG/JPEG/GIF, no JS), monitor, installer.
 - **Linux programs:** static x86-64 ELF and static-PIE binaries run through a Linux syscall layer (files, fork/execve/wait4, pipes, tty).
 - **NetSurf:** the NetSurf 3.11 browser (full HTML5/CSS engine) ported as a Linux static executable with a FlacOS frontend
-  (window, HTTP/HTTPS with verified certificates, PNG/JPEG/GIF/BMP and SVG, cookies); optional, built by `tools/netsurf/`.
+  (window, HTTP/HTTPS with verified certificates, PNG/JPEG/GIF/BMP and SVG, cookies, JavaScript through Duktape); optional, built by `tools/netsurf/`.
 - **Sound:** Intel AC97 output (48 kHz stereo); `beep`, `play file.wav`, `volume`; `/dev/dsp` (OSS) for Linux programs.
 - **Users:** several accounts, each with its own `/home/<name>` and `~/.config`; sign-in on the lock screen and in the text console; `useradd`, `passwd`, `userdel`, `su`.
 - **Installer / Setup:** GPT partitioning, FAT32 format, system copy, user account, language, hostname. uild/setup.img is a separate setup disk\n  (like a Windows install medium): it boots into the installer only, no desktop around it.
@@ -23,6 +23,7 @@ It boots via UEFI with Limine and runs in QEMU (main path) or VMware Workstation
 - LLVM/clang, Rust with the `x86_64-unknown-none` target
 - Python 3 with Pillow, PyMuPDF and `resvg_py`
 - Optional, for NetSurf and other Linux programs: [Zig](https://ziglang.org) (`scoop install zig`; used as `zig cc -target x86_64-linux-musl`)
+- Optional, for JavaScript in NetSurf: flex and bison to build its binding generator (`scoop install winflexbison`)
 - Optional: enable the Windows "Windows Hypervisor Platform" feature (WHPX) for fast QEMU instead of slow TCG
 
 ## Build and run
@@ -52,7 +53,7 @@ python tools/netsurf/fetch.py            download NetSurf and its libraries into
 python tools/netsurf/build.py            build build/netsurf/netsurf; python build.py then puts it in the image
 ```
 
-NetSurf starts from Applications > NetSurf, or `netsurf <address>` in the terminal. No JavaScript; Safari-style window (address pill, tab bar from two tabs; Ctrl+T new tab, Ctrl+W close); PNG and JPEG
+NetSurf starts from Applications > NetSurf, or `netsurf <address>` in the terminal. JavaScript (Duktape) runs while a page loads: DOM, `document.write`, `innerHTML`, JSON; changes made later by timers or clicks are not redrawn. Safari-style window (address pill, tab bar from two tabs; Ctrl+T new tab, Ctrl+W close); PNG and JPEG
 go through the FlacOS decoders (`user/lib/img.c`, `user/netsurf/vimg.c`).
 
 `run.bat` must keep CRLF line endings.
