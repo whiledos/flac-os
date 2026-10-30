@@ -46,6 +46,10 @@ void gfx_blit_round(CANVAS *dst, int dx, int dy, const CANVAS *src, int r_bottom
 /* ---- proportional fonts ---- */
 typedef struct FONT FONT;
 enum { FONT_UI, FONT_UI_B, FONT_UI_S, FONT_UI_H, FONT_UI_XL, FONT_MONO, FONT_COUNT_IDS };
+#define FONT_FAMILIES 5
+extern const char *const FontFamilyNames[FONT_FAMILIES];   /* "Inter", "Segoe UI", "Arial", "Calibri", "Tahoma" */
+bool gfx_font_family_installed(int family);               /* the font files of that family are on the disk */
+void gfx_set_font_family(int family);                     /* fonts loaded after this call use the family (a missing one falls back to Inter) */
 FONT *gfx_font(int id);                                  /* lazily loaded; NULL if the file is missing */
 int   font_height(const FONT *f);
 int   font_ascent(const FONT *f);

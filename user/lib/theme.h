@@ -38,6 +38,8 @@ typedef struct THEME {
     int      wallpaper;
     bool     align_center, clock24, show_seconds, layout_ru;
     bool     animations, desktop_icons, big_cursor;
+    int      anim_speed;      /* 0 fast, 1 normal, 2 slow */
+    int      font_family;     /* 0 Inter, 1 Segoe UI, 2 Arial, 3 Calibri, 4 Tahoma (the Windows ones are baked from the fonts of a Windows PC) */
     int      res_w, res_h;
 } THEME;
 

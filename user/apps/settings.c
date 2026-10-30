@@ -187,6 +187,16 @@ static void PageAppearance(void)
     }
     GroupEnd();
 
+    Caption("Font");
+    GroupBegin(FONT_FAMILIES);
+    for (int i = 0; i < FONT_FAMILIES; i++) {
+        if (gfx_font_family_installed(i)) RowChoice(FontFamilyNames[i], Th.font_family == i, 270 + i);
+        else { char t[64]; RtlFormat(t, sizeof(t), "%s  (not installed)", FontFamilyNames[i]); int ry = RowTop(); RowText(ry, t, Th.text3); }
+    }
+    GroupEnd();
+    gfx_text_f(c, gfx_font(FONT_UI_S), GX() + 6, Y - 12, "Applies to windows opened from now on.", Th.text3, 255);
+    Y += 12;
+
     Caption("Wallpaper");
     GroupBegin(1);
     y = RowTop();
@@ -217,6 +227,14 @@ static void PageDesktop(void)
     GroupEnd();
     gfx_text_f(&Win->cv, gfx_font(FONT_UI_S), GX() + 6, Y - 12, "Windows, menus and the Dock fade, scale and bounce.", Th.text3, 255);
     Y += 8;
+    if (Th.animations) {
+        Caption("Animation speed");
+        GroupBegin(3);
+        RowChoice("Fast", Th.anim_speed == 0, 233);
+        RowChoice("Normal", Th.anim_speed == 1, 234);
+        RowChoice("Slow", Th.anim_speed == 2, 235);
+        GroupEnd();
+    }
 }
 
 static void PageDisplays(void)
@@ -366,6 +384,8 @@ static void Act(int id)
     else if (id == 230) { Th.desktop_icons = !Th.desktop_icons; Changed(); }
     else if (id == 231) { Th.big_cursor = !Th.big_cursor; Changed(); }
     else if (id == 232) { Th.animations = !Th.animations; Changed(); }
+    else if (id >= 233 && id <= 235) { Th.anim_speed = id - 233; Changed(); }
+    else if (id >= 270 && id < 270 + FONT_FAMILIES) { Th.font_family = id - 270; gfx_set_font_family(Th.font_family); Changed(); }
     else if (id >= 240 && id < 240 + NMODES) {
         if (u_set_mode(Modes[id - 240].w, Modes[id - 240].h) == 0) {
             Th.res_w = Modes[id - 240].w; Th.res_h = Modes[id - 240].h;

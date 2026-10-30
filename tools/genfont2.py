@@ -33,8 +33,8 @@ FONTS = [  # name, file, size, ranges
 ]
 
 
-def bake(name, fname, size, ranges):
-    font = ImageFont.truetype(str(SRC / fname), size)
+def bake(name, fname, size, ranges, src=SRC, out_dir=OUT):
+    font = ImageFont.truetype(str(src / fname), size)
     ascent, descent = font.getmetrics()
     entries, blob = [], bytearray()
     for a, b in ranges:
@@ -55,8 +55,8 @@ def bake(name, fname, size, ranges):
     for e in entries:
         out += struct.pack("<IhhHHHI", *e)
     out += bytes(blob)
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / (name + ".fnt")).write_bytes(out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / (name + ".fnt")).write_bytes(out)
     print("%-6s %2dpx  %3d glyphs  %6d bytes" % (name, size, len(entries), len(out)))
 
 

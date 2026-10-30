@@ -326,7 +326,7 @@ def build_image(kernel, apps, extra=None, out="static.img", session=None):
         img.add_file("/etc/hostname", HOSTNAME)
         img.add_file("/etc/motd", MOTD)
         img.add_file("/etc/zshrc", SYSTEM_ZSHRC)
-        for font in sorted((USER / "fonts").glob("*.fnt")):
+        for font in sorted((USER / "fonts").glob("*.fnt")) + sorted((BUILD / "fonts_win").glob("*.fnt")):     # fonts_win: baked from this PC's Windows fonts, never committed
             img.add_file("/usr/share/fonts/" + font.name, font.read_bytes())
         img.add_file("/usr/share/icons/icons.pak", (USER / "icons" / "icons.pak").read_bytes())
         img.mkdir("/var/log")
@@ -345,6 +345,13 @@ def build_image(kernel, apps, extra=None, out="static.img", session=None):
 
 def build(setup=False):
     BUILD.mkdir(exist_ok=True)
+    if os.name == "nt":                                  # optional: Segoe UI, Arial, Calibri, Tahoma from this PC (tools/genfont_win.py)
+        try:
+            import genfont_win
+            fams = genfont_win.bake_all()
+            if fams: print("  FONT Windows fonts: " + ", ".join(fams))
+        except Exception as e:
+            print("  FONT Windows fonts skipped (%s)" % e)
     objs = build_c()
     lib = build_rust()
     kernel = link(objs, lib)

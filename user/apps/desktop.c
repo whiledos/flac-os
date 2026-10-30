@@ -45,7 +45,8 @@ typedef struct WIN {
 
 typedef struct APP { const char *label, *prog; int icon; } APP;
 
-#define AD(ms) (Th.animations ? (ms) : 0)          /* animation duration, 0 when effects are off */
+static const int AnimPercent[3] = { 55, 100, 190 };     /* Settings > Desktop > Animation speed: fast, normal, slow */
+#define AD(ms) (Th.animations ? (ms) * AnimPercent[Th.anim_speed] / 100 : 0)      /* animation duration, 0 when effects are off */
 
 static const APP Apps[] = {
     { "Terminal", "terminal", ICON_TERMINAL }, { "Files", "files", ICON_FOLDER }, { "Notepad", "notepad", ICON_NOTEPAD }, { "Calculator", "calculator", ICON_CALC },
@@ -1264,7 +1265,7 @@ static bool AnimTick(void)
             }
             int *z = &DockZoom[Slots[i].icon];
             if (*z != tgt) {
-                int step = Th.animations ? dt0 * 256 / 110 : 256;
+                int step = Th.animations ? dt0 * 256 * 100 / (110 * AnimPercent[Th.anim_speed]) : 256;
                 *z = tgt ? imin(256, *z + step) : imax(0, *z - step);
                 moving = true;
             }
@@ -1288,7 +1289,7 @@ static bool AnimTick(void)
             if (dt < 1) dt = 1;
             if (dt > 60) dt = 60;
             if (target == 256 || (int64_t)(Now - DockT) > 350) {
-                int step = Th.animations ? dt * 256 / 170 : 256;
+                int step = Th.animations ? dt * 256 * 100 / (170 * AnimPercent[Th.anim_speed]) : 256;
                 if (step < 1) step = 1;
                 DockP = target ? imin(256, DockP + step) : imax(0, DockP - step);
                 int dx, dy, dw, dh;

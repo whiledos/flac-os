@@ -145,6 +145,11 @@ void theme_load(void)
     Th.show_seconds = cfg_geti(&c, "seconds", 0) != 0;
     Th.layout_ru = cfg_geti(&c, "layout_ru", 0) != 0;
     Th.animations = cfg_geti(&c, "animations", 1) != 0;
+    Th.anim_speed = cfg_geti(&c, "anim_speed", 1);
+    if (Th.anim_speed < 0 || Th.anim_speed > 2) Th.anim_speed = 1;
+    Th.font_family = cfg_geti(&c, "font_family", 0);
+    if (Th.font_family < 0 || Th.font_family >= FONT_FAMILIES) Th.font_family = 0;
+    gfx_set_font_family(Th.font_family);
     Th.desktop_icons = cfg_geti(&c, "desktop_icons", 0) != 0;
     Th.big_cursor = cfg_geti(&c, "big_cursor", 0) != 0;
     Th.res_w = cfg_geti(&c, "res_w", 0);
@@ -164,6 +169,8 @@ bool theme_save(void)
     cfg_seti(&c, "seconds", Th.show_seconds);
     cfg_seti(&c, "layout_ru", Th.layout_ru);
     cfg_seti(&c, "animations", Th.animations);
+    cfg_seti(&c, "anim_speed", Th.anim_speed);
+    cfg_seti(&c, "font_family", Th.font_family);
     cfg_seti(&c, "desktop_icons", Th.desktop_icons);
     cfg_seti(&c, "big_cursor", Th.big_cursor);
     cfg_seti(&c, "res_w", Th.res_w);

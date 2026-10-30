@@ -265,15 +265,43 @@ static FONT *FontLoad(const char *path, FONT *f)
     return f;
 }
 
+const char *const FontFamilyNames[FONT_FAMILIES] = { "Inter", "Segoe UI", "Arial", "Calibri", "Tahoma" };
+static const char *const FontFamilyFiles[FONT_FAMILIES] = { "", "segoe-", "arial-", "calibri-", "tahoma-" };
+static int FontFamily;
+
+bool gfx_font_family_installed(int family)
+{
+    if (family == 0) return true;
+    if (family < 0 || family >= FONT_FAMILIES) return false;
+    char path[64];
+    ABI_STAT st;
+    RtlFormat(path, sizeof(path), "/usr/share/fonts/%sui.fnt", FontFamilyFiles[family]);
+    return u_stat(path, &st) == 0;
+}
+
+void gfx_set_font_family(int family)
+{
+    if (family < 0 || family >= FONT_FAMILIES || family == FontFamily) return;
+    FontFamily = family;
+    for (int i = 0; i < FONT_COUNT_IDS; i++) FontTried[i] = false;      /* load again with the new family */
+}
+
 FONT *gfx_font(int id)
 {
     static const char *const names[] = { "ui", "ui-b", "ui-s", "ui-h", "ui-xl", "mono" };
     if (id < 0 || id >= FONT_COUNT_IDS) return 0;
     if (!FontTried[id]) {
         FontTried[id] = true;
-        char path[48];
-        RtlFormat(path, sizeof(path), "/usr/share/fonts/%s.fnt", names[id]);
-        if (!FontLoad(path, &FontSlots[id])) FontSlots[id].data = 0;
+        static FONT Loaded[FONT_COUNT_IDS][FONT_FAMILIES];      /* a slot per family: switching never frees glyph data a window still uses */
+        FONT *slot = &Loaded[id][FontFamily];
+        char path[64];
+        RtlFormat(path, sizeof(path), "/usr/share/fonts/%s%s.fnt", FontFamilyFiles[FontFamily], names[id]);
+        if (!slot->data && !FontLoad(path, slot)) {
+            slot = &Loaded[id][0];                                                  /* the family has no such file: Inter */
+            RtlFormat(path, sizeof(path), "/usr/share/fonts/%s.fnt", names[id]);
+            if (!slot->data && !FontLoad(path, slot)) slot->data = 0;
+        }
+        FontSlots[id] = *slot;
     }
     return FontSlots[id].data ? &FontSlots[id] : 0;
 }
