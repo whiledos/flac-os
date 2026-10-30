@@ -523,8 +523,43 @@ static int StartY(void) { return TB_H + 6; }
 static int QuickX(void) { return SW - QUICK_W - 8; }
 static int QuickY(void) { return TB_H + 6; }
 
+/* ---- the context menu: a right click on the desktop, on a window's title bar or on a dock icon -------------------------- */
+
+#define CTX_W 224
+enum { CX_TERMINAL = 1, CX_FILES, CX_WALLPAPER, CX_DARK, CX_ICONS, CX_SETTINGS, CX_LOCK, CX_MIN, CX_MAX, CX_CLOSE, CX_OPEN, CX_SHOW };
+typedef struct CTXITEM { const char *label; int id; bool sep, check, disabled; } CTXITEM;
+static CTXITEM CtxItems[10];
+static int CtxN, CtxX, CtxY, CtxHover = -1, CtxWin = -1, CtxApp = -1;
+static bool CtxOpen;
+
+static int CtxH(void)
+{
+    int h = 16;
+    for (int i = 0; i < CtxN; i++) h += 28 + (CtxItems[i].sep ? 9 : 0);
+    return h;
+}
+
+static int CtxRowY(int i)                            /* top of row i (a separator lies above the rows that have sep set) */
+{
+    int y = CtxY + 8;
+    for (int k = 0; k <= i; k++) {
+        if (CtxItems[k].sep) y += 9;
+        if (k < i) y += 28;
+    }
+    return y;
+}
+
+static void CtxClose(void)
+{
+    if (!CtxOpen) return;
+    Damage(CtxX - 30, CtxY - 30, CTX_W + 60, CtxH() + 80);
+    CtxOpen = false;
+    CtxHover = -1;
+}
+
 static void CloseMenus(void)
 {
+    CtxClose();
     if (StartOpen) { Damage(StartX() - 30, StartY() - 30, START_W + 60, START_H + 80); StartFade = Th.animations; StartAnim.t0 = Now; StartAnim.dur = AD(110); }
     if (QuickOpen) { Damage(QuickX() - 30, QuickY() - 30, QUICK_W + 60, QUICK_H + 80); QuickFade = Th.animations; QuickAnim.t0 = Now; QuickAnim.dur = AD(110); }
     StartOpen = QuickOpen = PowerMenu = false;
@@ -838,6 +873,22 @@ static void DrawQuick(CANVAS *v, int ox, int oy)
     uint64_t s = st.uptime_ms / 1000;
     RtlFormat(line, sizeof(line), "Up %llu:%02llu:%02llu  %dx%d", (unsigned long long)(s / 3600), (unsigned long long)(s / 60 % 60), (unsigned long long)(s % 60), SW, SH);
     gfx_text_f(v, fs, x + 18, y + 8 + 3 * 30 + 32, line, Th.text3, 255);
+}
+
+static void DrawCtx(CANVAS *v, int ox, int oy)
+{
+    int x = CtxX - ox, y = CtxY - oy, h = CtxH();
+    FONT *f = gfx_font(FONT_UI);
+    gfx_shadow(v, x, y, CTX_W, h, 12, 16, 6, 60);
+    Frosted(v, ox, oy, x, y, CTX_W, h, 12, Th.layer, 205);
+    for (int i = 0; i < CtxN; i++) {
+        int ry = CtxRowY(i) - oy;
+        bool hov = CtxHover == i && !CtxItems[i].disabled;
+        if (CtxItems[i].sep) gfx_hline(v, x + 12, ry - 5, CTX_W - 24, Th.border);
+        if (hov) gfx_round_fill(v, x + 6, ry, CTX_W - 12, 28, 5, Th.accent, 255);
+        if (CtxItems[i].check) ui_icon(v, ICON_CHECK, x + 20, ry + 14, 14, hov ? Th.on_accent : Th.accent);
+        gfx_text_f(v, f, x + 36, ry + (28 - font_height(f)) / 2, CtxItems[i].label, hov ? Th.on_accent : (CtxItems[i].disabled ? Th.text3 : Th.text), 255);
+    }
 }
 
 static int CursorKind;                       /* 0 arrow, 1 horizontal, 2 vertical, 3 diag \, 4 diag / */
@@ -1195,6 +1246,7 @@ static void Compose(int rx, int ry, int rw, int rh)
             DrawPopupFx(&v, rx, ry, QuickX(), QuickY(), QUICK_W, QUICK_H, al, sl, DrawQuick);
         else if (QuickOpen) DrawQuick(&v, rx, ry);
     }
+    if (!SetupMode && CtxOpen) DrawCtx(&v, rx, ry);
     if (Locked) DrawLock(&v, rx, ry);
     DrawCursor(&v, rx, ry);
 }
@@ -1564,7 +1616,8 @@ static void UpdateHover(void)
     nwin = HitWin(Mx, My, &npart);
     if (My < TB_H || on_dock ||
         (StartOpen && Inside(Mx, My, StartX(), StartY(), START_W, START_H)) ||
-        (QuickOpen && Inside(Mx, My, QuickX(), QuickY(), QUICK_W, QUICK_H))) { nwin = -1; npart = 0; }
+        (QuickOpen && Inside(Mx, My, QuickX(), QuickY(), QUICK_W, QUICK_H)) ||
+        (CtxOpen && Inside(Mx, My, CtxX, CtxY, CTX_W, CtxH()))) { nwin = -1; npart = 0; }
     if (StartOpen) {
         int x = StartX(), y = StartY();
         if (StartMode) { for (int i = 0; i < NAPPS; i++) if (Inside(Mx, My, x + 6, y + 8 + i * 30, START_W - 12, 28)) nstart = i; }
@@ -1580,6 +1633,11 @@ static void UpdateHover(void)
         if (HoverWin >= 0 && Wins[HoverWin].used) Damage(Wins[HoverWin].x, Wins[HoverWin].y, OuterW(&Wins[HoverWin]), TITLE_H);
         HoverWin = nwin; HoverPart = npart;
         if (nwin >= 0) Damage(Wins[nwin].x, Wins[nwin].y, OuterW(&Wins[nwin]), TITLE_H);
+    }
+    if (CtxOpen) {
+        int nctx = -1;
+        for (int i = 0; i < CtxN; i++) if (Inside(Mx, My, CtxX + 6, CtxRowY(i), CTX_W - 12, 28)) nctx = i;
+        if (nctx != CtxHover) { CtxHover = nctx; Damage(CtxX, CtxY, CTX_W, CtxH()); }
     }
     if (nstart != HoverStart) { HoverStart = nstart; Damage(StartX(), StartY(), START_W, START_H); }
     if (nquick != HoverQuick) { HoverQuick = nquick; Damage(QuickX(), QuickY(), QUICK_W, QUICK_H); }
@@ -1598,6 +1656,93 @@ static void SlotClick(int si)
     if (s->top == top) Minimize(s->top); else Raise(s->top);
 }
 
+static void CtxAdd(const char *label, int id, bool sep, bool check, bool disabled)
+{
+    if (CtxN < 10) CtxItems[CtxN++] = (CTXITEM){ label, id, sep, check, disabled };
+}
+
+static void CtxShow(int x, int y)
+{
+    CtxX = imax(4, imin(x, SW - CTX_W - 6));
+    CtxY = imax(TB_H, imin(y, SH - CtxH() - 6));
+    CtxHover = -1;
+    CtxOpen = true;
+    Damage(CtxX - 30, CtxY - 30, CTX_W + 60, CtxH() + 80);
+}
+
+static void CtxRun(int id)
+{
+    bool win = CtxWin >= 0 && Wins[CtxWin].used;
+    switch (id) {
+    case CX_TERMINAL: Launch("terminal"); break;
+    case CX_FILES: Launch("files"); break;
+    case CX_SETTINGS: Launch("settings"); break;
+    case CX_LOCK: LockNow(); break;
+    case CX_WALLPAPER:
+        Th.wallpaper = (Th.wallpaper + 1) % 8;
+        theme_save();
+        BuildWallpaper();
+        BroadcastTheme();
+        DamageAll();
+        break;
+    case CX_DARK: QuickToggle(0); break;
+    case CX_ICONS:
+        Th.desktop_icons = !Th.desktop_icons;
+        theme_save();
+        BroadcastTheme();
+        DamageAll();
+        break;
+    case CX_MIN: if (win) Minimize(CtxWin); break;
+    case CX_MAX: if (win) ToggleMaximize(CtxWin); break;
+    case CX_SHOW: if (win) Raise(CtxWin); break;
+    case CX_CLOSE: if (win) { int32_t wid = Wins[CtxWin].id; SendTo(&Wins[CtxWin], M_CLOSE, &wid, sizeof(wid)); } break;
+    case CX_OPEN: if (CtxApp >= 0) Launch(Apps[CtxApp].prog); break;
+    }
+}
+
+/* Builds and shows the menu for what is under the pointer; false when the click belongs to somebody else (the application's own window). */
+static bool OpenContext(void)
+{
+    CloseMenus();
+    CtxN = 0; CtxWin = -1; CtxApp = -1;
+    if (My < TB_H) return false;
+    LayoutTaskbar();
+    int si = SlotAt(Mx, My);
+    if (si >= 0 && Slots[si].kind == 1) {
+        SLOT *s = &Slots[si];
+        if (s->count > 0 && s->top >= 0) {
+            CtxWin = s->top;
+            CtxAdd("Show", CX_SHOW, false, false, false);
+            CtxAdd("Close window", CX_CLOSE, true, false, false);
+        } else {
+            CtxApp = s->app;
+            CtxAdd("Open", CX_OPEN, false, false, false);
+        }
+        CtxShow(Mx, My);
+        return true;
+    }
+    int part = 0;
+    int idx = HitWin(Mx, My, &part);
+    if (idx >= 0) {
+        if (part != 5) return false;
+        CtxWin = idx;
+        CtxAdd("Minimize", CX_MIN, false, false, false);
+        CtxAdd(Wins[idx].maximized ? "Restore" : "Maximize", CX_MAX, false, false, false);
+        CtxAdd("Close", CX_CLOSE, true, false, false);
+        CtxShow(Mx, My);
+        return true;
+    }
+    CtxAdd("New Terminal", CX_TERMINAL, false, false, false);
+    CtxAdd("Files", CX_FILES, false, false, false);
+    CtxAdd("Next wallpaper", CX_WALLPAPER, true, false, false);
+    CtxAdd("Dark appearance", CX_DARK, false, Th.dark, false);
+    CtxAdd("Desktop icons", CX_ICONS, false, Th.desktop_icons, false);
+    CtxAdd("Settings", CX_SETTINGS, true, false, false);
+    CtxAdd("Lock Screen", CX_LOCK, false, false, !CanLock());
+    CtxShow(Mx, My);
+    return true;
+}
+
 static void MouseButtonsChanged(uint32_t old)
 {
     if (Locked) {
@@ -1607,6 +1752,7 @@ static void MouseButtonsChanged(uint32_t old)
         }
         return;
     }
+    if ((Buttons & 2) && !(old & 2) && !SetupMode && GrabWin < 0 && ResizeWin < 0 && DragWin < 0 && OpenContext()) return;
     bool down = (Buttons & 1) && !(old & 1);
     bool up = !(Buttons & 1) && (old & 1);
 
@@ -1635,6 +1781,12 @@ static void MouseButtonsChanged(uint32_t old)
         return;
     }
 
+    if (CtxOpen) {                                  /* a click chooses an item, or closes the menu */
+        bool in = Inside(Mx, My, CtxX, CtxY, CTX_W, CtxH());
+        int act = in && CtxHover >= 0 && !CtxItems[CtxHover].disabled ? CtxItems[CtxHover].id : 0;
+        CtxClose();
+        if (in) { if (act) CtxRun(act); return; }
+    }
     if (SetupMode) goto setup_hit;                  /* no menus, bar or dock while setting up */
     /* menus first */
     int prev_mode = StartOpen ? StartMode : -1;
@@ -1771,7 +1923,7 @@ static void OnMouse(const ABI_INPUT *in, bool absolute)
             Damage(nx - 4, ny - 4, nw + 12, nh + TITLE_H + 12);
         } else if (GrabWin >= 0 && Wins[GrabWin].used) {
             PendingMove = true; PendingWin = GrabWin;
-        } else if (!StartOpen && !QuickOpen && My >= TB_H) {
+        } else if (!StartOpen && !QuickOpen && !CtxOpen && My >= TB_H) {
             int part = 0;
             int t = HitWin(Mx, My, &part);
             if (t >= 0 && part == 1 && t == TopVisible()) { PendingMove = true; PendingWin = t; }
@@ -1807,7 +1959,7 @@ static void OnKey(const ABI_INPUT *in)
         if (t >= 0) { int32_t id = Wins[t].id; SendTo(&Wins[t], M_CLOSE, &id, sizeof(id)); }
         return;
     }
-    if (code == 27 && (StartOpen || QuickOpen)) { CloseMenus(); DamageTaskbar(); return; }
+    if (code == 27 && (StartOpen || QuickOpen || CtxOpen)) { CloseMenus(); DamageTaskbar(); return; }
     if (StartOpen) { StartKey(code); return; }
 
     int t = TopVisible();
