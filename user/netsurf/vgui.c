@@ -3,7 +3,10 @@
 #include "gui.h"
 #include "tls.h"
 
-#define TOP_H     48
+#define TAB_H     32                                                  /* the tab strip above the toolbar */
+#define TB_H      48
+#define TOP_H     (TAB_H + TB_H)
+#define MAX_TABS  8
 #define STATUS_H  24
 
 static GUI_WINDOW *Win;
@@ -12,6 +15,8 @@ static char UrlText[512], Status[200];
 static bool UrlFocus, UrlSel, CanBack, CanForward, Loading;
 static int ScrollY, ContentH, HoverX = -1, HoverY = -1, HoverBtn = -1;
 static unsigned PrevButtons;
+static char TabTitle[MAX_TABS][64];
+static int NTabs, ActiveTab, HoverTab = -2;                     /* HoverTab: -1 the + button, -2 none */
 
 static const int BtnX[4] = { 8, 46, 84, 122 };
 
@@ -38,6 +43,19 @@ int vgui_page_h(void) { return Win ? Win->h - TOP_H - STATUS_H : 0; }
 void vgui_set_url(const char *url) { if (!UrlFocus) { strlcpy(UrlText, url, sizeof(UrlText)); UrlSel = false; } }
 void vgui_set_status(const char *t) { strlcpy(Status, t ? t : "", sizeof(Status)); }
 void vgui_set_buttons(int b, int f, int l) { CanBack = b; CanForward = f; Loading = l; }
+void vgui_set_tabs(int n, const char *const *titles, int active)
+{
+    NTabs = n > MAX_TABS ? MAX_TABS : n;
+    ActiveTab = active;
+    for (int i = 0; i < NTabs; i++) strlcpy(TabTitle[i], titles[i] && titles[i][0] ? titles[i] : "New tab", sizeof(TabTitle[i]));
+}
+
+static int TabW(void)
+{
+    int w = (Win->w - 52) / (NTabs ? NTabs : 1);
+    return w > 220 ? 220 : (w < 70 ? 70 : w);
+}
+
 void vgui_set_scroll(int y, int h) { ScrollY = y; ContentH = h; }
 void vgui_set_hover(int x, int y) { HoverX = x; HoverY = y; }
 
@@ -46,10 +64,30 @@ void vgui_set_hover(int x, int y) { HoverX = x; HoverY = y; }
 void vgui_draw_chrome(void)
 {
     if (!Win) return;
-    CANVAS *c = &Win->cv;
+    CANVAS *wc = &Win->cv;
     FONT *f = gfx_font(FONT_UI), *fs = gfx_font(FONT_UI_S);
-    gfx_fill(c, 0, 0, Win->w, TOP_H, Th.bg);
-    gfx_hline(c, 0, TOP_H - 1, Win->w, Th.border);
+    gfx_fill(wc, 0, 0, Win->w, TAB_H, Th.layer);
+    int tabw = TabW();
+    for (int i = 0; i < NTabs; i++) {
+        int x = 8 + i * tabw;
+        if (i == ActiveTab) gfx_round_fill(wc, x, 4, tabw - 4, TAB_H - 4, 8, Th.bg, 255);
+        else if (HoverTab == i) gfx_round_fill(wc, x, 4, tabw - 4, TAB_H - 4, 8, Th.hover, 255);
+        char fit[80];
+        gfx_text_fit(fs, TabTitle[i], tabw - 44, fit, sizeof(fit));
+        gfx_text_f(wc, fs, x + 12, 4 + (TAB_H - 4 - font_height(fs)) / 2, fit, i == ActiveTab ? Th.text : Th.text2, 255);
+        ui_icon(wc, ICON_CLOSE, x + tabw - 18, TAB_H / 2 + 2, 12, Th.text3);
+    }
+    if (NTabs < MAX_TABS) {
+        int x = 8 + NTabs * tabw;
+        if (HoverTab == -1) gfx_round_fill(wc, x, 4, 28, TAB_H - 4, 8, Th.hover, 255);
+        ui_icon(wc, ICON_PLUS, x + 14, TAB_H / 2 + 2, 14, Th.text2);
+    }
+    CANVAS tbc = *wc;                                                 /* the toolbar: a canvas over the rows below the tab strip */
+    tbc.px = wc->px + (size_t)TAB_H * (size_t)wc->stride;
+    tbc.h = TB_H;
+    CANVAS *c = &tbc;
+    gfx_fill(c, 0, 0, Win->w, TB_H, Th.bg);
+    gfx_hline(c, 0, TB_H - 1, Win->w, Th.border);
     int icons[4] = { ICON_ARROW_L, ICON_ARROW_R, Loading ? ICON_CLOSE : ICON_RELOAD, ICON_HOME };
     bool enabled[4] = { CanBack, CanForward, true, true };
     for (int i = 0; i < 4; i++) {
@@ -80,10 +118,11 @@ void vgui_draw_chrome(void)
     if (Loading) {
         int span = Win->w / 3;
         int pos = (int)((u_ticks() * 2) % (uint64_t)(Win->w + span)) - span;
-        gfx_fill(c, 0, TOP_H - 3, Win->w, 2, Th.layer);
+        gfx_fill(c, 0, TB_H - 3, Win->w, 2, Th.layer);
         int x0 = pos < 0 ? 0 : pos, x1 = pos + span > Win->w ? Win->w : pos + span;
-        if (x1 > x0) gfx_fill(c, x0, TOP_H - 3, x1 - x0, 2, Th.accent);
+        if (x1 > x0) gfx_fill(c, x0, TB_H - 3, x1 - x0, 2, Th.accent);
     }
+    c = wc;
     gfx_fill(c, 0, Win->h - STATUS_H, Win->w, STATUS_H, Th.bg);
     gfx_hline(c, 0, Win->h - STATUS_H, Win->w, Th.border);
     char sfit[240];
@@ -147,6 +186,8 @@ int vgui_next(VEV *ev, unsigned timeout_ms)
     case EV_KEY:
         if (UrlFocus) { UrlKey(ev, g.code, g.mods); return ev->type != V_NONE; }
         if ((g.mods & 2) && g.code == 12) { UrlFocus = true; UrlSel = true; return 0; }          /* Ctrl+L */
+        if ((g.mods & 2) && g.code == 20) { ev->type = V_TOOLBAR; ev->code = VT_TAB_NEW; return 1; }       /* Ctrl+T */
+        if ((g.mods & 2) && g.code == 23) { ev->type = V_TOOLBAR; ev->code = VT_TAB_CLOSE; ev->x = ActiveTab; return 1; }   /* Ctrl+W */
         if ((g.mods & 2) && g.code == 18) { ev->type = V_TOOLBAR; ev->code = VT_RELOAD; return 1; }   /* Ctrl+R */
         if ((g.mods & 4) && g.code == ABI_KEY_LEFT) { ev->type = V_TOOLBAR; ev->code = VT_BACK; return 1; }
         if ((g.mods & 4) && g.code == ABI_KEY_RIGHT) { ev->type = V_TOOLBAR; ev->code = VT_FORWARD; return 1; }
@@ -155,9 +196,24 @@ int vgui_next(VEV *ev, unsigned timeout_ms)
         return 1;
     case EV_MOUSE: {
         HoverBtn = -1;
-        if (g.y < TOP_H) for (int i = 0; i < 4; i++) if (g.x >= BtnX[i] && g.x < BtnX[i] + 34 && g.y >= 8 && g.y < 40) HoverBtn = i;
+        HoverTab = -2;
+        int ty = g.y - TAB_H;                                             /* y inside the toolbar */
         bool down = (g.buttons & 1) && !(PrevButtons & 1);
         PrevButtons = g.buttons;
+        if (g.y < TAB_H) {
+            int tw = TabW();
+            if (g.x >= 8 && g.x < 8 + NTabs * tw) HoverTab = (g.x - 8) / tw;
+            else if (NTabs < MAX_TABS && g.x >= 8 + NTabs * tw && g.x < 8 + NTabs * tw + 28) HoverTab = -1;
+            if (down && HoverTab != -2) {
+                ev->type = V_TOOLBAR;
+                if (HoverTab == -1) ev->code = VT_TAB_NEW;
+                else if (g.x >= 8 + HoverTab * tw + tw - 28 || (g.buttons & 4)) { ev->code = VT_TAB_CLOSE; ev->x = HoverTab; }
+                else { ev->code = VT_TAB_SELECT; ev->x = HoverTab; UrlFocus = false; }
+                return 1;
+            }
+            return 0;
+        }
+        if (g.y < TOP_H) for (int i = 0; i < 4; i++) if (g.x >= BtnX[i] && g.x < BtnX[i] + 34 && ty >= 8 && ty < 40) HoverBtn = i;
         if (g.y < TOP_H) {
             if (down) {
                 if (HoverBtn >= 0) {
@@ -165,7 +221,7 @@ int vgui_next(VEV *ev, unsigned timeout_ms)
                     ev->type = V_TOOLBAR; ev->code = codes[HoverBtn];
                     return 1;
                 }
-                UrlFocus = g.x >= 164 && g.y >= 7 && g.y < 41;
+                UrlFocus = g.x >= 164 && ty >= 7 && ty < 41;
                 UrlSel = UrlFocus;
             }
             return 0;

@@ -354,41 +354,82 @@ struct gui_window {
     int sx, sy;                                  /* scroll offset of the page */
     bool dirty;                                  /* the page area needs drawing again */
     bool loading;
+    int cw, ch;                                  /* size of the page */
+    char title[64], url[512], status[200];       /* what the chrome shows while this tab is in front */
 };
 
-static struct gui_window *Gw;
+#define MAX_TABS 8
+static struct gui_window *Tabs[MAX_TABS];
+static int NTabs;
+static struct gui_window *Gw;                    /* the tab in front */
 static unsigned MouseButtons;
 static int MouseX, MouseY;
-
-static int ContentW, ContentH;
 
 static void UpdateExtent(struct gui_window *gw)
 {
     int w = 0, h = 0;
-    if (gw->bw && browser_window_get_extents(gw->bw, true, &w, &h) == NSERROR_OK) { ContentW = w; ContentH = h; }
-    int maxy = ContentH - vgui_page_h();
+    if (gw->bw && browser_window_get_extents(gw->bw, true, &w, &h) == NSERROR_OK) { gw->cw = w; gw->ch = h; }
+    int maxy = gw->ch - vgui_page_h();
     if (maxy < 0) maxy = 0;
     if (gw->sy > maxy) gw->sy = maxy;
     if (gw->sy < 0) gw->sy = 0;
-    int maxx = ContentW - vgui_page_w();
+    int maxx = gw->cw - vgui_page_w();
     if (maxx < 0) maxx = 0;
     if (gw->sx > maxx) gw->sx = maxx;
     if (gw->sx < 0) gw->sx = 0;
-    vgui_set_scroll(gw->sy, ContentH);
+    if (gw == Gw) vgui_set_scroll(gw->sy, gw->ch);
+}
+
+static void RefreshTabs(void)
+{
+    const char *titles[MAX_TABS];
+    int active = 0;
+    for (int i = 0; i < NTabs; i++) { titles[i] = Tabs[i]->title; if (Tabs[i] == Gw) active = i; }
+    vgui_set_tabs(NTabs, titles, active);
+}
+
+/* Shows a tab: its address, title, status and scroll position in the chrome. */
+static void Front(struct gui_window *gw)
+{
+    Gw = gw;
+    gw->dirty = true;
+    vgui_set_url(gw->url);
+    vgui_set_status(gw->status);
+    char buf[200];
+    snprintf(buf, sizeof(buf), "%s - NetSurf", gw->title[0] ? gw->title : "NetSurf");
+    vgui_set_title(buf);
+    vgui_set_scroll(gw->sy, gw->ch);
+    RefreshTabs();
 }
 
 static struct gui_window *gw_create(struct browser_window *bw, struct gui_window *existing, gui_window_create_flags flags)
 {
     (void)existing; (void)flags;
-    if (Gw) return NULL;                         /* a single window for now: a link that wants a new window does nothing */
-    Gw = calloc(1, sizeof(*Gw));
-    if (!Gw) return NULL;
-    Gw->bw = bw;
-    Gw->dirty = true;
-    return Gw;
+    if (NTabs == MAX_TABS) return NULL;
+    struct gui_window *gw = calloc(1, sizeof(*gw));
+    if (!gw) return NULL;
+    gw->bw = bw;
+    gw->dirty = true;
+    Tabs[NTabs++] = gw;
+    Front(gw);                                   /* a new tab (also one opened by a link) comes to the front */
+    return gw;
 }
 
-static void gw_destroy(struct gui_window *gw) { if (gw == Gw) Gw = NULL; free(gw); Quit = true; }
+static void gw_destroy(struct gui_window *gw)
+{
+    int at = -1;
+    for (int i = 0; i < NTabs; i++) if (Tabs[i] == gw) at = i;
+    if (at >= 0) {
+        for (int i = at; i + 1 < NTabs; i++) Tabs[i] = Tabs[i + 1];
+        NTabs--;
+    }
+    if (gw == Gw) {
+        Gw = NULL;
+        if (NTabs) Front(Tabs[at < NTabs ? at : NTabs - 1]);
+    } else RefreshTabs();
+    if (!NTabs) Quit = true;
+    free(gw);
+}
 static nserror gw_invalidate(struct gui_window *gw, const struct rect *r) { (void)r; gw->dirty = true; return NSERROR_OK; }
 static bool gw_get_scroll(struct gui_window *gw, int *sx, int *sy) { *sx = gw->sx; *sy = gw->sy; return true; }
 
@@ -414,7 +455,7 @@ static nserror gw_event(struct gui_window *gw, enum gui_window_event ev)
     case GW_EVENT_START_THROBBER: gw->loading = true; break;
     case GW_EVENT_STOP_THROBBER: gw->loading = false; break;
     case GW_EVENT_UPDATE_EXTENT: UpdateExtent(gw); gw->dirty = true; break;
-    case GW_EVENT_NEW_CONTENT: gw->sx = gw->sy = 0; ContentW = ContentH = 0; gw->dirty = true; break;
+    case GW_EVENT_NEW_CONTENT: gw->sx = gw->sy = 0; gw->cw = gw->ch = 0; gw->dirty = true; break;
     default: break;
     }
     return NSERROR_OK;
@@ -422,14 +463,26 @@ static nserror gw_event(struct gui_window *gw, enum gui_window_event ev)
 
 static void gw_set_title(struct gui_window *gw, const char *title)
 {
-    (void)gw;
+    snprintf(gw->title, sizeof(gw->title), "%s", title ? title : "");
+    if (gw != Gw) { RefreshTabs(); return; }
     char buf[200];
-    snprintf(buf, sizeof(buf), "%s - NetSurf", title && title[0] ? title : "NetSurf");
+    snprintf(buf, sizeof(buf), "%s - NetSurf", gw->title[0] ? gw->title : "NetSurf");
     vgui_set_title(buf);
+    RefreshTabs();
 }
 
-static nserror gw_set_url(struct gui_window *gw, struct nsurl *url) { (void)gw; vgui_set_url(nsurl_access(url)); return NSERROR_OK; }
-static void gw_set_status(struct gui_window *gw, const char *text) { (void)gw; vgui_set_status(text); }
+static nserror gw_set_url(struct gui_window *gw, struct nsurl *url)
+{
+    snprintf(gw->url, sizeof(gw->url), "%s", nsurl_access(url));
+    if (gw == Gw) vgui_set_url(gw->url);
+    return NSERROR_OK;
+}
+
+static void gw_set_status(struct gui_window *gw, const char *text)
+{
+    snprintf(gw->status, sizeof(gw->status), "%s", text ? text : "");
+    if (gw == Gw) vgui_set_status(gw->status);
+}
 static void gw_set_pointer(struct gui_window *gw, enum gui_pointer_shape shape) { (void)gw; (void)shape; }
 
 static struct gui_window_table window_table = {
@@ -461,6 +514,14 @@ static void Navigate(struct gui_window *gw, const char *text)
     nsurl *url;
     if (nsurl_create(buf, &url) != NSERROR_OK) return;
     browser_window_navigate(gw->bw, url, NULL, BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
+    nsurl_unref(url);
+}
+
+static void NewTab(const char *address)
+{
+    nsurl *url;
+    if (nsurl_create(address, &url) != NSERROR_OK) return;
+    browser_window_create(BW_CREATE_HISTORY | BW_CREATE_TAB, url, NULL, NULL, NULL);
     nsurl_unref(url);
 }
 
@@ -583,15 +644,20 @@ int main(int argc, char **argv)
             if (!gw) break;
             switch (ev.type) {
             case V_CLOSE: Quit = true; break;
-            case V_RESIZE: browser_window_set_dimensions(gw->bw, vgui_page_w() - 10, vgui_page_h()); UpdateExtent(gw); gw->dirty = true; break;
+            case V_RESIZE:
+                for (int i = 0; i < NTabs; i++) { browser_window_set_dimensions(Tabs[i]->bw, vgui_page_w() - 10, vgui_page_h()); UpdateExtent(Tabs[i]); Tabs[i]->dirty = true; }
+                break;
             case V_KEY: HandleKey(gw, &ev); break;
             case V_MOUSE: HandleMouse(gw, &ev); break;
             case V_TOOLBAR:
                 if (ev.code == VT_GO) Navigate(gw, ev.url);
                 else if (ev.code == VT_BACK) browser_window_history_back(gw->bw, false);
                 else if (ev.code == VT_FORWARD) browser_window_history_forward(gw->bw, false);
-                else if (ev.code == VT_RELOAD) { if (busy) browser_window_stop(gw->bw); else browser_window_reload(gw->bw, true); }
+                else if (ev.code == VT_RELOAD) { if (gw->loading) browser_window_stop(gw->bw); else browser_window_reload(gw->bw, true); }
                 else if (ev.code == VT_HOME) Navigate(gw, NETSURF_HOMEPAGE);
+                else if (ev.code == VT_TAB_SELECT) { if (ev.x >= 0 && ev.x < NTabs && Tabs[ev.x] != Gw) Front(Tabs[ev.x]); }
+                else if (ev.code == VT_TAB_CLOSE) { if (ev.x >= 0 && ev.x < NTabs) browser_window_destroy(Tabs[ev.x]->bw); }
+                else if (ev.code == VT_TAB_NEW) NewTab(NETSURF_HOMEPAGE);
                 break;
             }
             if (Quit) break;
@@ -600,13 +666,13 @@ int main(int argc, char **argv)
         bool chrome_due = busy && vgui_ticks() - last_chrome > 80;
         if (Gw->dirty || chrome_due) {
             if (Gw->dirty) Redraw(Gw);
-            vgui_set_buttons(browser_window_history_back_available(Gw->bw), browser_window_history_forward_available(Gw->bw), busy);
+            vgui_set_buttons(browser_window_history_back_available(Gw->bw), browser_window_history_forward_available(Gw->bw), Gw->loading);
             vgui_draw_chrome();
             vgui_present_all();
             last_chrome = vgui_ticks();
         }
     }
-    browser_window_destroy(bw);
+    while (NTabs) browser_window_destroy(Tabs[0]->bw);
     netsurf_exit();
     vgui_close();
     return 0;

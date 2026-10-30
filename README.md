@@ -50,7 +50,7 @@ python tools/netsurf/fetch.py            download NetSurf and its libraries into
 python tools/netsurf/build.py            build build/netsurf/netsurf; python build.py then puts it in the image
 ```
 
-NetSurf starts from Applications > NetSurf, or `netsurf <address>` in the terminal. No JavaScript; one window; PNG and JPEG
+NetSurf starts from Applications > NetSurf, or `netsurf <address>` in the terminal. No JavaScript; tabs (Ctrl+T new, Ctrl+W close); PNG and JPEG
 go through the Vivid decoders (`user/lib/img.c`, `user/netsurf/vimg.c`).
 
 `run.bat` must keep CRLF line endings.

@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 enum { V_NONE = 0, V_KEY = 1, V_MOUSE = 2, V_CLOSE = 3, V_RESIZE = 5, V_TOOLBAR = 100 };
-enum { VT_BACK = 1, VT_FORWARD, VT_RELOAD, VT_HOME, VT_GO };           /* V_TOOLBAR events: code = button, or VT_GO with url */
+enum { VT_BACK = 1, VT_FORWARD, VT_RELOAD, VT_HOME, VT_GO, VT_TAB_SELECT, VT_TAB_CLOSE, VT_TAB_NEW };   /* V_TOOLBAR events: code = button, VT_GO with url, VT_TAB_* with the tab index in x */
 
 /* special keys, as in the Vivid ABI */
 enum { VK_UP = 0x101, VK_DOWN, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_DELETE, VK_PGUP, VK_PGDN };
@@ -42,6 +42,7 @@ int      vgui_page_h(void);
 void     vgui_set_url(const char *url);
 void     vgui_set_status(const char *text);
 void     vgui_set_buttons(int can_back, int can_forward, int loading);
+void     vgui_set_tabs(int n, const char *const *titles, int active);   /* the tab strip (at most 8 tabs) */
 void     vgui_set_scroll(int y, int content_h);                   /* the scroll bar */
 void     vgui_set_hover(int x, int y);
 void     vgui_draw_chrome(void);                                  /* toolbar, status line, scroll bar */

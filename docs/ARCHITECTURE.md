@@ -129,7 +129,8 @@ Rust-crate `static_fat32` собирается как `staticlib` для `x86_64
   (fetcher http/https: сокеты ядра, TLS с проверкой сертификатов, chunked, gzip через zlib, редиректы, cookie; по завершении fetch
   надо вызвать `fetch_remove_from_queues`, иначе очередь ядра NetSurf встаёт), `vimg.c` (обработчики PNG и JPEG на
   `user/lib/img.c` вместо libpng/libjpeg; GIF и BMP — libnsgif/libnsbmp; SVG — libsvgtiny, а пути рисует `pl_path` в `ns.c` через сглаженную
-  заливку `vgui_path_fill`; CSS `mask-image` не поддерживается). Один экземпляр окна, без JavaScript;
+  заливку `vgui_path_fill`; CSS `mask-image` не поддерживается). Одно окно с вкладками (до 8; полоса вкладок рисуется в gui.c, состояние вкладки - в struct gui_window в 
+s.c; Ctrl+T, Ctrl+W, ссылки с новой вкладкой открываются в ней), без JavaScript;
   запуск: Applications → NetSurf или `netsurf <адрес>`.
 * **IPC** (`ke/proc.c`): у процесса почтовый ящик из 64-байтовых сообщений; shared memory — сегменты
   физических страниц, отображаемые в несколько процессов.
