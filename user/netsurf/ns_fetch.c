@@ -14,6 +14,7 @@
 #include "utils/log.h"
 #include "utils/nsurl.h"
 #include "utils/messages.h"
+#include "utils/useragent.h"
 #include "netsurf/misc.h"
 #include "netsurf/cookie_db.h"
 #include "content/fetch.h"
@@ -172,10 +173,10 @@ static bool Connect(struct vfetch *f)
     size_t cap = 2048 + (f->post ? strlen(f->post) : 0) + (cookie ? strlen(cookie) : 0);
     for (int i = 0; i < f->nheaders; i++) cap += strlen(f->headers[i]) + 2;
     char *req = malloc(cap);
-    int n = snprintf(req, cap, "%s %s HTTP/1.1\r\nHost: %s\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
-                     f->post ? "POST" : "GET", path && plen ? path : "/", hostport);
+    int n = snprintf(req, cap, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+                     f->post ? "POST" : "GET", path && plen ? path : "/", hostport, user_agent_string());
     for (int i = 0; i < f->nheaders; i++) {
-        if (!strncasecmp(f->headers[i], "Host:", 5) || !strncasecmp(f->headers[i], "Connection:", 11) ||
+        if (!strncasecmp(f->headers[i], "Host:", 5) || !strncasecmp(f->headers[i], "Connection:", 11) || !strncasecmp(f->headers[i], "User-Agent:", 11) ||
             !strncasecmp(f->headers[i], "Accept-Encoding:", 16)) continue;
         n += snprintf(req + n, cap - n, "%s\r\n", f->headers[i]);
     }
